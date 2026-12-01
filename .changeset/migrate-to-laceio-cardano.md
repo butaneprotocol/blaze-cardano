@@ -1,7 +1,10 @@
 ---
 "@blaze-cardano/core": minor
 "@blaze-cardano/sdk": minor
-"@blaze-cardano/emulator": patch
+"@blaze-cardano/tx": minor
+"@blaze-cardano/query": minor
+"@blaze-cardano/wallet": minor
+"@blaze-cardano/emulator": minor
 "@blaze-cardano/tsconfig": patch
 ---
 
