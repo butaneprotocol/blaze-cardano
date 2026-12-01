@@ -1,4 +1,4 @@
-import type { Cardano } from "@cardano-sdk/core";
+import type { Cardano } from "@laceio/cardano/core";
 
 /**
  * Cardano ledger protocol parameters.

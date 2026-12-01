@@ -51,7 +51,7 @@ async function buildSignedPaymentCborWithCoreSerialization(
   payerKey: Ed25519PrivateNormalKeyHex,
   payerAddress: Address,
   receiverAddress: Address,
-): Promise<{ cbor: string; txId: string; outputCbors: string[] }> {
+): Promise<{ cbor: string; txId: string; outputCbors: HexBlob[] }> {
   const payerUtxo = (await listUtxos(app)).find(
     (utxo) => utxo.output().address().toBech32() === payerAddress.toBech32(),
   );

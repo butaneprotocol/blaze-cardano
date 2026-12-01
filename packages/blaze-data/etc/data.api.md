@@ -7,6 +7,7 @@
 import { PlutusData } from '@blaze-cardano/core';
 import { Static } from '@sinclair/typebox';
 import { TSchema } from '@sinclair/typebox';
+import { TUnsafe } from '@sinclair/typebox';
 
 // @public (undocumented)
 export type Exact<T> = T extends TSchema ? Static<T> : T;
@@ -24,7 +25,7 @@ export function serialize<T extends TSchema>(type: T, data: Exact<T>, defs?: Rec
 export function _serialize<T extends TSchema>(type: T, data: Exact<T>, path: string[], defs: Record<string, TSchema>): PlutusData;
 
 // @public (undocumented)
-export const TPlutusData: TSchema;
+export const TPlutusData: TUnsafe<PlutusData>;
 
 // @public (undocumented)
 export const Void: () => PlutusData;
