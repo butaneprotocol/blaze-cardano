@@ -342,7 +342,7 @@ describe("Sub-transaction building from the SDK's side", () => {
         .lockAssets(
           NativeScripts.address(orderScript, NetworkId.Testnet),
           value.makeValue(5_000_000n),
-          Datum.newDataHash(datum.hash()),
+          datum.hash(),
         );
 
     const subTx = await orderAt().completeSubTransaction();

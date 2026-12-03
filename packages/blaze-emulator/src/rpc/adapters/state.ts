@@ -4,13 +4,24 @@ import type {
   CredentialCore,
   CredentialType,
   Hash28ByteBase16,
+  PaymentAddress,
+  RewardAccount,
 } from "@blaze-cardano/core";
 
 export const toUtxoSnapshot = (utxo: TransactionUnspentOutput) => {
   return utxo.toCbor();
 };
 
-export const listWallets = async (emulator: Emulator) => {
+export interface WalletSnapshot {
+  label: string;
+  address: PaymentAddress | RewardAccount;
+  utxoCount: number;
+  lovelace: string;
+}
+
+export const listWallets = async (
+  emulator: Emulator,
+): Promise<WalletSnapshot[]> => {
   const labels = Array.from(emulator.mockedWallets.keys());
   const utxos = emulator.utxos();
   const entries = await Promise.all(

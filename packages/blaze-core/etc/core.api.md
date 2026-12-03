@@ -5,13 +5,13 @@
 ```ts
 
 import * as bip39 from '@scure/bip39';
-import * as C from '@cardano-sdk/core';
-import { Cardano } from '@cardano-sdk/core';
-import * as Crypto from '@cardano-sdk/crypto';
-import { HexBlob } from '@cardano-sdk/util';
-import { OpaqueString } from '@cardano-sdk/util';
-import { Serialization } from '@cardano-sdk/core';
-import { typedHex } from '@cardano-sdk/util';
+import * as C from '@laceio/cardano/core';
+import { Cardano } from '@laceio/cardano/core';
+import * as Crypto from '@laceio/cardano/crypto';
+import { HexBlob } from '@laceio/cardano/util';
+import { OpaqueString } from '@laceio/cardano/util';
+import { Serialization } from '@laceio/cardano/core';
+import { typedHex } from '@laceio/cardano/util';
 import { wordlist } from '@scure/bip39/wordlists/english';
 
 // @public (undocumented)
@@ -832,6 +832,18 @@ export type StakeRegistration = C.Serialization.StakeRegistration;
 
 // @public (undocumented)
 export const StakeRegistrationCertificateTypes: readonly [C.Cardano.CertificateType.StakeRegistration, C.Cardano.CertificateType.Registration, C.Cardano.CertificateType.VoteRegistrationDelegation, C.Cardano.CertificateType.StakeRegistrationDelegation, C.Cardano.CertificateType.StakeVoteRegistrationDelegation];
+
+// @public (undocumented)
+export const SubTransaction: typeof C.Serialization.SubTransaction;
+
+// @public (undocumented)
+export type SubTransaction = C.Serialization.SubTransaction;
+
+// @public (undocumented)
+export const SubTransactionBody: typeof C.Serialization.SubTransactionBody;
+
+// @public (undocumented)
+export type SubTransactionBody = C.Serialization.SubTransactionBody;
 
 // @public (undocumented)
 export const TimelockExpiry: typeof C.Serialization.TimelockExpiry;
