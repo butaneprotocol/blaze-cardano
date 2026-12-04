@@ -13,6 +13,7 @@ import {
   Script,
   TransactionId,
   TransactionInput,
+  type Evaluator,
   type Transaction,
 } from "@blaze-cardano/core";
 import { Blockfrost } from "../src";
@@ -145,12 +146,42 @@ describe("Blockfrost", () => {
     const [utxo] = await blockfrost().getUnspentOutputs(address);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      `https://cardano-preview.blockfrost.io/api/v0//addresses/${address.toBech32()}/utxos?count=100&page=1`,
+      `https://cardano-preview.blockfrost.io/api/v0/addresses/${address.toBech32()}/utxos?count=100&page=1`,
       { headers: { project_id: "project-id" } },
     );
     expect(utxo?.input().transactionId()).toBe(txHash);
     expect(utxo?.input().index()).toBe(1n);
     expect(utxo?.output().amount().coin()).toBe(5_000_000n);
+  });
+
+  test("supports custom base URLs with or without trailing slash and optional projectId", async () => {
+    const fetchMock = mockFetch(
+      jsonResponse(protocolParametersResponse()),
+      jsonResponse([blockfrostUtxo()]),
+    );
+
+    const providerWithoutSlash = new Blockfrost({
+      network: "cardano-preview",
+      url: "http://localhost:3000",
+    });
+    await providerWithoutSlash.getParameters();
+
+    const providerWithSlash = new Blockfrost({
+      network: "cardano-preview",
+      url: "http://localhost:3000/api/v0/",
+    });
+    await providerWithSlash.getUnspentOutputs(address);
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "http://localhost:3000/epochs/latest/parameters",
+      { headers: {} },
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      `http://localhost:3000/api/v0/addresses/${address.toBech32()}/utxos?count=100&page=1`,
+      { headers: {} },
+    );
   });
 
   test("resolves explicit transaction inputs", async () => {
@@ -194,7 +225,7 @@ describe("Blockfrost", () => {
       submittedTxHash,
     );
     expect(fetchMock).toHaveBeenCalledWith(
-      "https://cardano-preview.blockfrost.io/api/v0//tx/submit",
+      "https://cardano-preview.blockfrost.io/api/v0/tx/submit",
       expect.objectContaining({
         method: "POST",
         headers: expect.objectContaining({
@@ -202,6 +233,16 @@ describe("Blockfrost", () => {
           project_id: "project-id",
         }),
       }),
+    );
+  });
+
+  test("accepts plain-text transaction id responses on submit (e.g. Dolos MiniBF)", async () => {
+    const submittedTxHash = "a".repeat(64);
+    mockFetch(textResponse(submittedTxHash));
+    const tx = { toCbor: () => "00" } as unknown as Transaction;
+
+    await expect(blockfrost().postTransactionToChain(tx)).resolves.toBe(
+      submittedTxHash,
     );
   });
 
@@ -225,6 +266,31 @@ describe("Blockfrost", () => {
     });
   });
 
+  test("delegates evaluateTransaction to custom evaluator when configured", async () => {
+    const fetchMock = mockFetch();
+    const expected = Redeemers.fromCore([
+      Redeemer.fromCore({
+        index: 0,
+        purpose: RedeemerPurpose.spend,
+        data: PlutusData.fromCbor(HexBlob(datumCbor)).toCore(),
+        executionUnits: ExUnits.fromCore({ memory: 789, steps: 1011 }).toCore(),
+      }).toCore(),
+    ]);
+    const evaluator = vi.fn<Evaluator>().mockResolvedValue(expected);
+    const provider = new Blockfrost({
+      network: "cardano-preview",
+      url: "http://localhost:3000",
+      evaluator,
+    });
+    const tx = txWithRedeemers();
+
+    const evaluated = await provider.evaluateTransaction(tx);
+
+    expect(evaluated).toBe(expected);
+    expect(evaluator).toHaveBeenCalledWith(tx, []);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   test("resolves script refs from the script reference index", async () => {
     const fetchMock = mockFetch(
       jsonResponse([]),
@@ -244,12 +310,12 @@ describe("Blockfrost", () => {
 
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
-      `https://cardano-preview.blockfrost.io/api/v0//scripts/${"0".repeat(56)}/utxos?count=100&page=1`,
+      `https://cardano-preview.blockfrost.io/api/v0/scripts/${"0".repeat(56)}/utxos?count=100&page=1`,
       { headers: { project_id: "project-id" } },
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
-      `https://cardano-preview.blockfrost.io/api/v0//scripts/${alwaysTrueScript.hash()}/utxos?count=100&page=1`,
+      `https://cardano-preview.blockfrost.io/api/v0/scripts/${alwaysTrueScript.hash()}/utxos?count=100&page=1`,
       { headers: { project_id: "project-id" } },
     );
     expect(refUtxo?.input().transactionId()).toBe(txHash);
@@ -315,6 +381,21 @@ describe("Blockfrost", () => {
     await expect(blockfrost().getUnspentOutputs(address)).rejects.toMatchObject(
       { status: 429 },
     );
+  });
+
+  test("empty or non-JSON error bodies carry the HTTP status", async () => {
+    mockFetch(
+      textResponse("", { status: 404, statusText: "Not Found" }),
+      textResponse("Internal Server Error", { status: 500 }),
+    );
+
+    await expect(
+      blockfrost().resolveUnspentOutputs([new TransactionInput(txHash, 0n)]),
+    ).rejects.toMatchObject({ status: 404 });
+
+    await expect(blockfrost().getParameters()).rejects.toMatchObject({
+      status: 500,
+    });
   });
 
   test("a transaction Blockfrost has not seen is unconfirmed", async () => {
