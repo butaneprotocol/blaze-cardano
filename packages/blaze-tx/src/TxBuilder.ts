@@ -2492,9 +2492,9 @@ export class TxBuilder {
    * Adds a certificate to deregister a stake account.
    *
    * Emits the Conway `Unregistration { credential, deposit }` certificate
-   * (cert type 8), refunding `stakeKeyDeposit`. The legacy Shelley
-   * `StakeDeregistration` (type 1) is still accepted in Conway and removed
-   * in Dijkstra.
+   * (cert type 8), refunding `deposit` (defaults to `stakeKeyDeposit` from
+   * protocol parameters). The legacy Shelley `StakeDeregistration` (type 1)
+   * is still accepted in Conway and removed in Dijkstra.
    *
    * The ledger requires the credential's witness: a key credential's
    * signature, or a script credential's script. For a Plutus script pass
@@ -2505,12 +2505,24 @@ export class TxBuilder {
    *
    * @param {Credential} credential - The credential to deregister (key or script).
    * @param {PlutusData} [redeemer] - Plutus redeemer when the credential is a Plutus script.
+   * @param {bigint} [deposit] - Optional refund deposit override (lovelace); defaults to `params.stakeKeyDeposit`.
    * @returns {TxBuilder} The updated transaction builder.
    */
-  addDeregisterStake(credential: Credential, redeemer?: PlutusData): TxBuilder {
+  addDeregisterStake(
+    credential: Credential,
+    redeemer?: PlutusData,
+    deposit?: bigint,
+  ): TxBuilder {
+    const credentialCore = credential.toCore();
+    if (credentialCore.type !== CredentialType.ScriptHash && redeemer) {
+      throw new Error(
+        "TxBuilder addDeregisterStake: failing to attach redeemer to a non-script deregistration!",
+      );
+    }
+
     const unregistration = new Serialization.Unregistration(
-      credential.toCore(),
-      BigInt(this.params.stakeKeyDeposit),
+      credentialCore,
+      deposit ?? BigInt(this.params.stakeKeyDeposit),
     );
     const deregistrationCertificate: Certificate =
       Certificate.newUnregistrationCert(unregistration);
@@ -2521,7 +2533,6 @@ export class TxBuilder {
     certs.setValues(vals);
     this.body.setCerts(certs);
 
-    const credentialCore = credential.toCore();
     if (credentialCore.type == CredentialType.ScriptHash) {
       if (redeemer) {
         this.requiredPlutusScripts.add(credentialCore.hash);
@@ -2541,10 +2552,6 @@ export class TxBuilder {
       } else {
         this.requiredNativeScripts.add(credentialCore.hash);
       }
-    } else if (redeemer) {
-      throw new Error(
-        "TxBuilder addDeregisterStake: failing to attach redeemer to a non-script deregistration!",
-      );
     } else {
       this.requiredWitnesses.add(HashAsPubKeyHex(credentialCore.hash));
     }

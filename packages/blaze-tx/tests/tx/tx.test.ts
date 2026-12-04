@@ -13,6 +13,7 @@ import {
   PlutusV2Script,
   PlutusV3Script,
   NativeScripts,
+  RedeemerTag,
   Script,
   TransactionId,
   TransactionInput,
@@ -756,11 +757,60 @@ describe("Transaction Building", () => {
       BigInt(hardCodedProtocolParams.stakeKeyDeposit),
     );
     expect(tx.witnessSet().plutusV3Scripts()?.values()).toHaveLength(1);
-    expect(tx.witnessSet().redeemers()?.values()).toHaveLength(1);
+    const redeemers = tx.witnessSet().redeemers()?.values() ?? [];
+    expect(redeemers).toHaveLength(1);
+    expect(redeemers[0]!.tag()).toBe(RedeemerTag.Cert);
+    expect(redeemers[0]!.index()).toBe(0n);
     expect(tx.body().outputs()[0]!.amount().coin()).toBe(
       50_000_000n +
         BigInt(hardCodedProtocolParams.stakeKeyDeposit) -
         tx.body().fee(),
+    );
+  });
+
+  it("should price the extra stake key witness and honor an explicit deposit override when deregistering", async () => {
+    const testAddress = Address.fromBech32(
+      "addr1q86ylp637q7hv7a9r387nz8d9zdhem2v06pjyg75fvcmen3rg8t4q3f80r56p93xqzhcup0w7e5heq7lnayjzqau3dfs7yrls5",
+    );
+    const paymentCred = Credential.fromCore({
+      hash: testAddress.getProps().paymentPart!.hash,
+      type: CredentialType.KeyHash,
+    });
+    const stakeCred = Credential.fromCore({
+      hash: testAddress.getProps().delegationPart!.hash,
+      type: CredentialType.KeyHash,
+    });
+    const makeInput = () => [
+      new TransactionUnspentOutput(
+        new TransactionInput(TransactionId("0".repeat(64)), 0n),
+        new TransactionOutput(testAddress, value.makeValue(50_000_000n)),
+      ),
+    ];
+
+    const txSameKey = await new TxBuilder(hardCodedProtocolParams)
+      .setNetworkId(NetworkId.Testnet)
+      .setChangeAddress(testAddress)
+      .addUnspentOutputs(makeInput())
+      .addDeregisterStake(paymentCred)
+      .complete();
+
+    const customDeposit = 3_000_000n;
+    const txDistinctStakeKey = await new TxBuilder(hardCodedProtocolParams)
+      .setNetworkId(NetworkId.Testnet)
+      .setChangeAddress(testAddress)
+      .addUnspentOutputs(makeInput())
+      .addDeregisterStake(stakeCred, undefined, customDeposit)
+      .complete();
+
+    // A distinct stake key adds one extra placeholder vkey witness to the fee estimate.
+    expect(txDistinctStakeKey.body().fee()).toBeGreaterThan(
+      txSameKey.body().fee(),
+    );
+    const cert = txDistinctStakeKey.body().certs()!.values()[0]!;
+    expect(cert.kind()).toBe(8);
+    expect(cert.asUnregistrationCert()!.deposit()).toBe(customDeposit);
+    expect(txDistinctStakeKey.body().outputs()[0]!.amount().coin()).toBe(
+      50_000_000n + customDeposit - txDistinctStakeKey.body().fee(),
     );
   });
 
@@ -799,7 +849,7 @@ describe("Transaction Building", () => {
     );
   });
 
-  it("should reject attaching a redeemer to a key-credential stake deregistration", () => {
+  it("should reject attaching a redeemer to a key-credential stake deregistration without mutating the builder", async () => {
     const testAddress = Address.fromBech32(
       "addr1q86ylp637q7hv7a9r387nz8d9zdhem2v06pjyg75fvcmen3rg8t4q3f80r56p93xqzhcup0w7e5heq7lnayjzqau3dfs7yrls5",
     );
@@ -808,14 +858,21 @@ describe("Transaction Building", () => {
       type: CredentialType.KeyHash,
     });
 
-    expect(() =>
-      new TxBuilder(hardCodedProtocolParams).addDeregisterStake(
-        credential,
-        Void(),
-      ),
-    ).toThrow(
+    const txBuilder = new TxBuilder(hardCodedProtocolParams)
+      .setNetworkId(NetworkId.Testnet)
+      .setChangeAddress(testAddress)
+      .addUnspentOutputs([
+        new TransactionUnspentOutput(
+          new TransactionInput(TransactionId("0".repeat(64)), 0n),
+          new TransactionOutput(testAddress, value.makeValue(50_000_000n)),
+        ),
+      ]);
+    expect(() => txBuilder.addDeregisterStake(credential, Void())).toThrow(
       "TxBuilder addDeregisterStake: failing to attach redeemer to a non-script deregistration!",
     );
+
+    const tx = await txBuilder.complete();
+    expect(tx.body().certs()).toBeUndefined();
   });
 
   it("should build a transaction correctly when including a donation to the treasury", async () => {
