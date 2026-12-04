@@ -68,10 +68,9 @@ import {
   StakeDelegation,
   CertificateType,
   RedeemerTag,
-  StakeDeregistration,
-  // Conway-style stake registration cert (type 7) with explicit deposit.
-  // Required on Dijkstra-era ledger where the legacy Shelley-cert-0 form is no
-  // longer accepted.
+  // Conway-style stake registration (type 7) and unregistration (type 8) certs
+  // with explicit deposit. Required on Dijkstra-era ledger where legacy
+  // Shelley cert types 0 and 1 are no longer accepted.
   Serialization,
   getBurnAddress,
   setInConwayEra,
@@ -1400,6 +1399,22 @@ export class TxBuilder {
             Ed25519PublicKeyHex(cert.asPoolRetirement()!.poolKeyHash()),
           );
           break;
+        case 7: {
+          // Registration (Conway+)
+          const cred = cert.asRegistrationCert()!.stakeCredential();
+          if (cred.type === CredentialType.KeyHash) {
+            this.requiredWitnesses.add(HashAsPubKeyHex(cred.hash));
+          }
+          break;
+        }
+        case 8: {
+          // Unregistration (Conway+)
+          const cred = cert.asUnregistrationCert()!.stakeCredential();
+          if (cred.type === CredentialType.KeyHash) {
+            this.requiredWitnesses.add(HashAsPubKeyHex(cred.hash));
+          }
+          break;
+        }
         case 16: // dRep Registration
           this.requiredWitnesses.add(
             HashAsPubKeyHex(
@@ -2476,41 +2491,62 @@ export class TxBuilder {
   /**
    * Adds a certificate to deregister a stake account.
    *
-   * @param {Credential} credential - The credential to deregister.
+   * Emits the Conway `Unregistration { credential, deposit }` certificate
+   * (cert type 8), refunding `stakeKeyDeposit`. The legacy Shelley
+   * `StakeDeregistration` (type 1) is still accepted in Conway and removed
+   * in Dijkstra.
+   *
+   * The ledger requires the credential's witness: a key credential's
+   * signature, or a script credential's script. For a Plutus script pass
+   * `redeemer` to attach a cert-purpose redeemer; the caller supplies the
+   * validating script (e.g. with {@link provideScript} or as a reference
+   * input via {@link addReferenceInput}). A script credential without a
+   * redeemer is taken to be a native script.
+   *
+   * @param {Credential} credential - The credential to deregister (key or script).
+   * @param {PlutusData} [redeemer] - Plutus redeemer when the credential is a Plutus script.
    * @returns {TxBuilder} The updated transaction builder.
    */
   addDeregisterStake(credential: Credential, redeemer?: PlutusData): TxBuilder {
-    const stakeDeregistration: StakeDeregistration = new StakeDeregistration(
+    const unregistration = new Serialization.Unregistration(
       credential.toCore(),
+      BigInt(this.params.stakeKeyDeposit),
     );
     const deregistrationCertificate: Certificate =
-      Certificate.newStakeDeregistration(stakeDeregistration);
+      Certificate.newUnregistrationCert(unregistration);
     const certs =
       this.body.certs() ?? CborSet.fromCore([], Certificate.fromCore);
+    const insertIdx = certs.values().length;
     const vals = [...certs.values(), deregistrationCertificate];
     certs.setValues(vals);
     this.body.setCerts(certs);
-    const credentialHash = credential.toCore().hash;
-    // A cert redeemer points at its certificate's position in the body.
-    const insertIdx = vals.length - 1;
-    // TODO: this should probably be based on whether the credential is a script credential
-    if (redeemer) {
-      this.requiredPlutusScripts.add(credentialHash);
-      const redeemers = [...this.redeemers.values()];
-      // Add the redeemer to the list of redeemers with execution units based on transaction parameters.
-      redeemers.push(
-        Redeemer.fromCore({
-          index: insertIdx,
-          purpose: RedeemerPurpose["certificate"], // TODO: Confirm the purpose of the redeemer.
-          data: redeemer.toCore(),
-          executionUnits: {
-            memory: this.params.maxExecutionUnitsPerTransaction.memory,
-            steps: this.params.maxExecutionUnitsPerTransaction.steps,
-          },
-        }),
+
+    const credentialCore = credential.toCore();
+    if (credentialCore.type == CredentialType.ScriptHash) {
+      if (redeemer) {
+        this.requiredPlutusScripts.add(credentialCore.hash);
+        const redeemers = [...this.redeemers.values()];
+        redeemers.push(
+          Redeemer.fromCore({
+            index: insertIdx,
+            purpose: RedeemerPurpose["certificate"],
+            data: redeemer.toCore(),
+            executionUnits: {
+              memory: this.params.maxExecutionUnitsPerTransaction.memory,
+              steps: this.params.maxExecutionUnitsPerTransaction.steps,
+            },
+          }),
+        );
+        this.redeemers.setValues(redeemers);
+      } else {
+        this.requiredNativeScripts.add(credentialCore.hash);
+      }
+    } else if (redeemer) {
+      throw new Error(
+        "TxBuilder addDeregisterStake: failing to attach redeemer to a non-script deregistration!",
       );
-      // Update the transaction with the new list of redeemers.
-      this.redeemers.setValues(redeemers);
+    } else {
+      this.requiredWitnesses.add(HashAsPubKeyHex(credentialCore.hash));
     }
     return this;
   }
