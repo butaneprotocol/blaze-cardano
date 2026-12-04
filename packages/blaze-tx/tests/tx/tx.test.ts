@@ -11,6 +11,9 @@ import {
   RewardAccount,
   PlutusData,
   PlutusV2Script,
+  PlutusV3Script,
+  NativeScripts,
+  RedeemerTag,
   Script,
   TransactionId,
   TransactionInput,
@@ -707,8 +710,14 @@ describe("Transaction Building", () => {
       .addDeregisterStake(credential)
       .complete();
 
+    const certs = tx.body().certs()!.values();
+    expect(certs).toHaveLength(1);
+    expect(certs[0]!.kind()).toBe(8);
+    expect(certs[0]!.asUnregistrationCert()!.deposit()).toBe(
+      BigInt(hardCodedProtocolParams.stakeKeyDeposit),
+    );
     expect(tx.toCbor()).toEqual(
-      "84a400d9010281825820000000000000000000000000000000000000000000000000000000000000000000018182583901f44f8751f03d767ba51c4fe988ed289b7ced4c7e832223d44b31bcce2341d750452778e9a0962600af8e05eef6697c83df9f492103bc8b531a0316e8ab021a00028c5504d901028182018200581cf44f8751f03d767ba51c4fe988ed289b7ced4c7e832223d44b31bccea0f5f6",
+      "84a400d9010281825820000000000000000000000000000000000000000000000000000000000000000000018182583901f44f8751f03d767ba51c4fe988ed289b7ced4c7e832223d44b31bcce2341d750452778e9a0962600af8e05eef6697c83df9f492103bc8b531a0316e7cf021a00028d3104d901028183088200581cf44f8751f03d767ba51c4fe988ed289b7ced4c7e832223d44b31bcce1a001e8480a0f5f6",
     );
   });
 
@@ -717,12 +726,13 @@ describe("Transaction Building", () => {
       "addr1q86ylp637q7hv7a9r387nz8d9zdhem2v06pjyg75fvcmen3rg8t4q3f80r56p93xqzhcup0w7e5heq7lnayjzqau3dfs7yrls5",
     );
 
-    const alwaysTrueScript = Script.newPlutusV2Script(
-      new PlutusV2Script(HexBlob("510100003222253330044a229309b2b2b9a1")),
+    // `(program 1.1.0 (lam ctx (con unit ())))`: Conway-only certs (type 8) require a Plutus V3 script context.
+    const alwaysTrueV3Script = Script.newPlutusV3Script(
+      new PlutusV3Script(HexBlob("450101002499")),
     );
 
     const credential = Credential.fromCore({
-      hash: alwaysTrueScript.hash(),
+      hash: alwaysTrueV3Script.hash(),
       type: CredentialType.ScriptHash,
     });
 
@@ -736,13 +746,133 @@ describe("Transaction Building", () => {
           new TransactionOutput(testAddress, value.makeValue(50_000_000n)),
         ),
       ])
-      .provideScript(alwaysTrueScript)
+      .provideScript(alwaysTrueV3Script)
       .addDeregisterStake(credential, Void())
       .complete();
 
-    expect(tx.toCbor()).toEqual(
-      "84a800d9010281825820000000000000000000000000000000000000000000000000000000000000000000018182583901f44f8751f03d767ba51c4fe988ed289b7ced4c7e832223d44b31bcce2341d750452778e9a0962600af8e05eef6697c83df9f492103bc8b531a0316b655021a0002beab04d901028182018201581c39c520d0627aafa728f7e4dd10142b77c257813c36f57e2cb88f72a50b5820897a7518496ae87c5925439e33b42d39252da54e79291aea2c831f3012e3564b0dd90102818258200000000000000000000000000000000000000000000000000000000000000000001082583901f44f8751f03d767ba51c4fe988ed289b7ced4c7e832223d44b31bcce2341d750452778e9a0962600af8e05eef6697c83df9f492103bc8b531a02f6d27f111a00041e01a205a182020082d87980821904b01a0002afe406d901028152510100003222253330044a229309b2b2b9a1f5f6",
+    const certs = tx.body().certs()!.values();
+    expect(certs).toHaveLength(1);
+    expect(certs[0]!.kind()).toBe(8);
+    expect(certs[0]!.asUnregistrationCert()!.deposit()).toBe(
+      BigInt(hardCodedProtocolParams.stakeKeyDeposit),
     );
+    expect(tx.witnessSet().plutusV3Scripts()?.values()).toHaveLength(1);
+    const redeemers = tx.witnessSet().redeemers()?.values() ?? [];
+    expect(redeemers).toHaveLength(1);
+    expect(redeemers[0]!.tag()).toBe(RedeemerTag.Cert);
+    expect(redeemers[0]!.index()).toBe(0n);
+    expect(tx.body().outputs()[0]!.amount().coin()).toBe(
+      50_000_000n +
+        BigInt(hardCodedProtocolParams.stakeKeyDeposit) -
+        tx.body().fee(),
+    );
+  });
+
+  it("should price the extra stake key witness and honor an explicit deposit override when deregistering", async () => {
+    const testAddress = Address.fromBech32(
+      "addr1q86ylp637q7hv7a9r387nz8d9zdhem2v06pjyg75fvcmen3rg8t4q3f80r56p93xqzhcup0w7e5heq7lnayjzqau3dfs7yrls5",
+    );
+    const paymentCred = Credential.fromCore({
+      hash: testAddress.getProps().paymentPart!.hash,
+      type: CredentialType.KeyHash,
+    });
+    const stakeCred = Credential.fromCore({
+      hash: testAddress.getProps().delegationPart!.hash,
+      type: CredentialType.KeyHash,
+    });
+    const makeInput = () => [
+      new TransactionUnspentOutput(
+        new TransactionInput(TransactionId("0".repeat(64)), 0n),
+        new TransactionOutput(testAddress, value.makeValue(50_000_000n)),
+      ),
+    ];
+
+    const txSameKey = await new TxBuilder(hardCodedProtocolParams)
+      .setNetworkId(NetworkId.Testnet)
+      .setChangeAddress(testAddress)
+      .addUnspentOutputs(makeInput())
+      .addDeregisterStake(paymentCred)
+      .complete();
+
+    const customDeposit = 3_000_000n;
+    const txDistinctStakeKey = await new TxBuilder(hardCodedProtocolParams)
+      .setNetworkId(NetworkId.Testnet)
+      .setChangeAddress(testAddress)
+      .addUnspentOutputs(makeInput())
+      .addDeregisterStake(stakeCred, undefined, customDeposit)
+      .complete();
+
+    // A distinct stake key adds one extra placeholder vkey witness to the fee estimate.
+    expect(txDistinctStakeKey.body().fee()).toBeGreaterThan(
+      txSameKey.body().fee(),
+    );
+    const cert = txDistinctStakeKey.body().certs()!.values()[0]!;
+    expect(cert.kind()).toBe(8);
+    expect(cert.asUnregistrationCert()!.deposit()).toBe(customDeposit);
+    expect(txDistinctStakeKey.body().outputs()[0]!.amount().coin()).toBe(
+      50_000_000n + customDeposit - txDistinctStakeKey.body().fee(),
+    );
+  });
+
+  it("should correctly build a transaction when deregistering stake from a native script credential", async () => {
+    const testAddress = Address.fromBech32(
+      "addr1q86ylp637q7hv7a9r387nz8d9zdhem2v06pjyg75fvcmen3rg8t4q3f80r56p93xqzhcup0w7e5heq7lnayjzqau3dfs7yrls5",
+    );
+    const nativeScript = Script.newNativeScript(NativeScripts.after(Slot(1)));
+    const credential = Credential.fromCore({
+      hash: nativeScript.hash(),
+      type: CredentialType.ScriptHash,
+    });
+
+    const tx = await new TxBuilder(hardCodedProtocolParams)
+      .setNetworkId(NetworkId.Testnet)
+      .setChangeAddress(testAddress)
+      .addUnspentOutputs([
+        new TransactionUnspentOutput(
+          new TransactionInput(TransactionId("0".repeat(64)), 0n),
+          new TransactionOutput(testAddress, value.makeValue(50_000_000n)),
+        ),
+      ])
+      .provideScript(nativeScript)
+      .addDeregisterStake(credential)
+      .complete();
+
+    const certs = tx.body().certs()!.values();
+    expect(certs).toHaveLength(1);
+    expect(certs[0]!.kind()).toBe(8);
+    expect(tx.witnessSet().nativeScripts()?.values()).toHaveLength(1);
+    expect(tx.witnessSet().redeemers()?.values() ?? []).toHaveLength(0);
+    expect(tx.body().outputs()[0]!.amount().coin()).toBe(
+      50_000_000n +
+        BigInt(hardCodedProtocolParams.stakeKeyDeposit) -
+        tx.body().fee(),
+    );
+  });
+
+  it("should reject attaching a redeemer to a key-credential stake deregistration without mutating the builder", async () => {
+    const testAddress = Address.fromBech32(
+      "addr1q86ylp637q7hv7a9r387nz8d9zdhem2v06pjyg75fvcmen3rg8t4q3f80r56p93xqzhcup0w7e5heq7lnayjzqau3dfs7yrls5",
+    );
+    const credential = Credential.fromCore({
+      hash: testAddress.getProps().paymentPart!.hash,
+      type: CredentialType.KeyHash,
+    });
+
+    const txBuilder = new TxBuilder(hardCodedProtocolParams)
+      .setNetworkId(NetworkId.Testnet)
+      .setChangeAddress(testAddress)
+      .addUnspentOutputs([
+        new TransactionUnspentOutput(
+          new TransactionInput(TransactionId("0".repeat(64)), 0n),
+          new TransactionOutput(testAddress, value.makeValue(50_000_000n)),
+        ),
+      ]);
+    expect(() => txBuilder.addDeregisterStake(credential, Void())).toThrow(
+      "TxBuilder addDeregisterStake: failing to attach redeemer to a non-script deregistration!",
+    );
+
+    const tx = await txBuilder.complete();
+    expect(tx.body().certs()).toBeUndefined();
   });
 
   it("should build a transaction correctly when including a donation to the treasury", async () => {

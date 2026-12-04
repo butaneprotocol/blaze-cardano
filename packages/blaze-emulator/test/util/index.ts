@@ -40,7 +40,7 @@ export const alwaysTrueScript = Script.newPlutusV2Script(
   new PlutusV2Script(HexBlob("510100003222253330044a229309b2b2b9a1")),
 );
 
-/** `(program 1.1.0 (lam ctx (con unit ())))`: a Conway-only certificate (type 7) needs a V3 script context. */
+/** `(program 1.1.0 (lam ctx (con unit ())))`: Conway-only certificates (types 7 and 8) need a V3 script context. */
 export const alwaysTrueV3Script = Script.newPlutusV3Script(
   new PlutusV3Script(HexBlob("450101002499")),
 );

@@ -209,7 +209,7 @@ export class TxBuilder {
     constructor(params: ProtocolParameters, tracing?: boolean);
     addAdditionalSigners(amount: number): TxBuilder;
     addDelegation(delegator: Credential, poolId: PoolId, redeemer?: PlutusData): TxBuilder;
-    addDeregisterStake(credential: Credential, redeemer?: PlutusData): TxBuilder;
+    addDeregisterStake(credential: Credential, redeemer?: PlutusData, deposit?: bigint): TxBuilder;
     addInput<T extends TypedScript<PlutusData, PlutusData> = TypedScript<PlutusData, PlutusData>>(utxo: TransactionUnspentOutput, redeemer?: TypedScriptRedeemer<T> | DeferredRedeemer, unhashDatum?: TypedScriptDatum<T>): TxBuilder;
     addMint(policy: PolicyId, assets: Map<AssetName, bigint>, redeemer?: PlutusData | DeferredRedeemer): this;
     addOutput(output: TransactionOutput): TxBuilder;
