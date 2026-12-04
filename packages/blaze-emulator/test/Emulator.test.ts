@@ -146,6 +146,46 @@ describe("Emulator", () => {
     });
   });
 
+  test("a key stake deregistration emits Conway Unregistration, requires stake key witness, and refunds deposit", async () => {
+    await emulator.register("dereg", makeValue(100_000_000n));
+    await emulator.as("dereg", async (blaze, address) => {
+      const stakeKeyHash = address.getProps().delegationPart!.hash;
+      const stakeCred = Credential.fromCore({
+        hash: stakeKeyHash,
+        type: CredentialType.KeyHash,
+      });
+
+      await emulator.expectValidTransaction(
+        blaze,
+        blaze
+          .newTransaction()
+          .addRegisterStake(stakeCred)
+          .addRequiredSigner(Ed25519KeyHashHex(stakeKeyHash)),
+      );
+      expect(emulator.depositPot).toBe(BigInt(emulator.params.stakeKeyDeposit));
+
+      // Payment key only: deregistration requires the stake key's witness.
+      const unsignedDereg = await blaze
+        .newTransaction()
+        .addDeregisterStake(stakeCred)
+        .complete();
+      expect(unsignedDereg.body().certs()?.values()[0]?.kind()).toBe(8);
+      await expect(signAndSubmit(unsignedDereg, blaze)).rejects.toThrow(
+        `Vkey (hash ${stakeKeyHash}) not found in witness set.`,
+      );
+
+      // With stake key witness: deregistration succeeds and refunds deposit.
+      await emulator.expectValidTransaction(
+        blaze,
+        blaze
+          .newTransaction()
+          .addDeregisterStake(stakeCred)
+          .addRequiredSigner(Ed25519KeyHashHex(stakeKeyHash)),
+      );
+      expect(emulator.depositPot).toBe(0n);
+    });
+  });
+
   test("a script transaction from a wallet holding a few ADA", async () => {
     // Collateral covers 150% of the evaluated fee, about 0.3 ADA here. The
     // builder's first pass prices the redeemer at the per-transaction maximum
@@ -490,8 +530,12 @@ describe("Emulator", () => {
       .addDeregisterStake(Credential.fromCore(cred), VOID_PLUTUS_DATA)
       .complete();
 
+    expect(deregister.body().certs()?.values()[0]?.kind()).toBe(8);
+
     const deregisterTxHash = await signAndSubmit(deregister, blaze);
     emulator.awaitTransactionConfirmation(deregisterTxHash);
+    expect(emulator.accounts.has(rewardAccount)).toBe(false);
+    expect(emulator.depositPot).toBe(0n);
   });
 
   test("Should be able to withdraw from a script", async () => {

@@ -1,6 +1,10 @@
-import { type HexBlob, type OpaqueString, typedHex } from "@cardano-sdk/util";
-import * as C from "@cardano-sdk/core";
-import * as Crypto from "@cardano-sdk/crypto";
+import {
+  type HexBlob,
+  type OpaqueString,
+  typedHex,
+} from "@laceio/cardano/util";
+import * as C from "@laceio/cardano/core";
+import * as Crypto from "@laceio/cardano/crypto";
 
 export const Slot = C.Cardano.Slot;
 export type Slot = C.Cardano.Slot;

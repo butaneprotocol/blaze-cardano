@@ -2,6 +2,7 @@ import type {
   AssetId as AssetIdType,
   CostModels,
   Credential,
+  Evaluator,
   ProtocolParameters,
   Redeemer,
   ScriptHash,
@@ -39,28 +40,102 @@ import { isTransient } from "./http";
 /** @public */
 export class Blockfrost extends Provider {
   url: string;
-  private projectId: string;
+  private projectId?: string;
   private scriptCache: Map<string, Script>;
   public withScriptRefCaching: boolean;
+  public evaluator?: Evaluator;
 
   constructor(params: {
     network: NetworkName;
-    projectId: string;
+    projectId?: string;
+    url?: string;
     withScriptRefCaching?: boolean;
+    evaluator?: Evaluator;
   }) {
-    const { network, projectId, withScriptRefCaching = true } = params;
+    const {
+      network,
+      projectId,
+      url,
+      withScriptRefCaching = true,
+      evaluator,
+    } = params;
     super(
       network == "cardano-mainnet" ? NetworkId.Mainnet : NetworkId.Testnet,
       network,
     );
-    this.url = `https://${network}.blockfrost.io/api/v0/`;
+    this.url = url ?? `https://${network}.blockfrost.io/api/v0/`;
     this.projectId = projectId;
     this.scriptCache = new Map<string, Script>();
     this.withScriptRefCaching = withScriptRefCaching;
+    this.evaluator = evaluator;
   }
 
-  headers() {
-    return { project_id: this.projectId };
+  headers(): Record<string, string> {
+    return this.projectId ? { project_id: this.projectId } : {};
+  }
+
+  private endpoint(path: string): string {
+    const base = this.url.replace(/\/+$/, "");
+    const normalizedPath = path.replace(/^\/+/, "");
+    return `${base}/${normalizedPath}`;
+  }
+
+  private async parseJsonResponse<T extends object>(
+    resp: Response,
+    method: string,
+    context?: string,
+  ): Promise<T> {
+    const suffix = context ? ` ${context}` : "";
+    const text = await resp.text();
+    let json: unknown;
+
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        if (!resp.ok) {
+          throw blockfrostError(
+            `${method}: Blockfrost returned status ${resp.status}: ${text}${suffix}`,
+            { message: text, status_code: resp.status },
+          );
+        }
+        throw new Error(`${method}: Could not parse response json`);
+      }
+    }
+
+    if (!json || typeof json !== "object") {
+      if (!resp.ok) {
+        const message = resp.statusText || `HTTP ${resp.status}`;
+        throw blockfrostError(
+          `${method}: Blockfrost returned status ${resp.status}: ${message}${suffix}`,
+          { message, status_code: resp.status },
+        );
+      }
+      throw new Error(`${method}: Could not parse response json`);
+    }
+
+    const response = json as BlockfrostResponse<T>;
+
+    if ("message" in response) {
+      throw blockfrostError(
+        `${method}: Blockfrost threw "${response.message}"${suffix}`,
+        {
+          ...response,
+          status_code:
+            response.status_code ?? (resp.ok ? undefined : resp.status),
+        },
+      );
+    }
+
+    if (!resp.ok) {
+      const message = text || resp.statusText || `HTTP ${resp.status}`;
+      throw blockfrostError(
+        `${method}: Blockfrost returned status ${resp.status}: ${message}${suffix}`,
+        { message, status_code: resp.status },
+      );
+    }
+
+    return response;
   }
 
   /**
@@ -72,24 +147,16 @@ export class Blockfrost extends Provider {
    * @returns A Promise that resolves to a ProtocolParameters object.
    */
   async getParameters(): Promise<ProtocolParameters> {
-    const query = "epochs/latest/parameters";
-    const json = await fetch(`${this.url}${query}`, {
+    const query = "/epochs/latest/parameters";
+    const resp = await fetch(this.endpoint(query), {
       headers: this.headers(),
-    }).then((resp) => resp.json());
-
-    if (!json) {
-      throw new Error("getParameters: Could not parse response json");
-    }
-
+    });
     const response =
-      json as BlockfrostResponse<BlockfrostProtocolParametersResponse>;
-
-    if ("message" in response) {
-      throw blockfrostError(
-        `getParameters: Blockfrost threw "${response.message}"`,
-        response,
+      await this.parseJsonResponse<BlockfrostProtocolParametersResponse>(
+        resp,
+        "getParameters",
       );
-    }
+
     // Build cost models
     const costModels: CostModels = new Map();
     for (const [key, value] of Object.entries(response.cost_models_raw)) {
@@ -177,22 +244,14 @@ export class Blockfrost extends Provider {
     for (;;) {
       const pagination = `count=${maxPageCount}&page=${page}`;
       const query = `/addresses/${bech32}/utxos?${pagination}`;
-      const json = await fetch(`${this.url}${query}`, {
+      const resp = await fetch(this.endpoint(query), {
         headers: this.headers(),
-      }).then((resp) => resp.json());
-
-      if (!json) {
-        throw new Error("getUnspentOutputs: Could not parse response json");
-      }
-
-      const response = json as BlockfrostResponse<BlockfrostUTxO[]>;
-
-      if ("message" in response) {
-        throw blockfrostError(
-          `getUnspentOutputs: Blockfrost threw "${response.message}" for query: ${query}`,
-          response,
-        );
-      }
+      });
+      const response = await this.parseJsonResponse<BlockfrostUTxO[]>(
+        resp,
+        "getUnspentOutputs",
+        `for query: ${query}`,
+      );
 
       for (const blockfrostUTxO of response) {
         if (!filter || filter(blockfrostUTxO)) {
@@ -247,24 +306,13 @@ export class Blockfrost extends Provider {
     for (;;) {
       const pagination = `count=${maxPageCount}&page=${page}`;
       const query = `/addresses/${bech32}/utxos/${asset}?${pagination}`;
-      const json = await fetch(`${this.url}${query}`, {
+      const resp = await fetch(this.endpoint(query), {
         headers: this.headers(),
-      }).then((resp) => resp.json());
-
-      if (!json) {
-        throw new Error(
-          "getUnspentOutputsWithAsset: Could not parse response json",
-        );
-      }
-
-      const response = json as BlockfrostResponse<BlockfrostUTxO[]>;
-
-      if ("message" in response) {
-        throw blockfrostError(
-          `getUnspentOutputsWithAsset: Blockfrost threw "${response.message}"`,
-          response,
-        );
-      }
+      });
+      const response = await this.parseJsonResponse<BlockfrostUTxO[]>(
+        resp,
+        "getUnspentOutputsWithAsset",
+      );
 
       for (const blockfrostUTxO of response) {
         results.add(await buildTxUnspentOutput(blockfrostUTxO));
@@ -294,22 +342,14 @@ export class Blockfrost extends Provider {
     // Fetch addresses holding the asset. Since it's an NFT, a single
     // address is expected to be returned
     const query = `/assets/${asset}/addresses`;
-    const json = await fetch(`${this.url}${query}`, {
+    const resp = await fetch(this.endpoint(query), {
       headers: this.headers(),
-    }).then((resp) => resp.json());
+    });
+    const response = await this.parseJsonResponse<BlockfrostAssetAddress[]>(
+      resp,
+      "getUnspentOutputByNFT",
+    );
 
-    if (!json) {
-      throw new Error("getUnspentOutputByNFT: Could not parse response json");
-    }
-
-    const response = json as BlockfrostResponse<BlockfrostAssetAddress[]>;
-
-    if ("message" in response) {
-      throw blockfrostError(
-        `getUnspentOutputByNFT: Blockfrost threw "${response.message}"`,
-        response,
-      );
-    }
     // Ensures a single asset address is returned
     if (response.length === 0) {
       throw new Error(
@@ -352,23 +392,14 @@ export class Blockfrost extends Provider {
 
     for (const txIn of txIns) {
       const query = `/txs/${txIn.transactionId()}/utxos`;
-      const json = await fetch(`${this.url}${query}`, {
+      const resp = await fetch(this.endpoint(query), {
         headers: this.headers(),
-      }).then((resp) => resp.json());
-
-      if (!json) {
-        throw new Error("resolveUnspentOutputs: Could not parse response json");
-      }
-
+      });
       const response =
-        json as BlockfrostResponse<BlockfrostUnspentOutputResolution>;
-
-      if ("message" in response) {
-        throw blockfrostError(
-          `resolveUnspentOutputs: Blockfrost threw "${response.message}"`,
-          response,
+        await this.parseJsonResponse<BlockfrostUnspentOutputResolution>(
+          resp,
+          "resolveUnspentOutputs",
         );
-      }
 
       const txIndex = BigInt(txIn.index());
 
@@ -402,22 +433,14 @@ export class Blockfrost extends Provider {
    */
   async resolveDatum(datumHash: DatumHash): Promise<PlutusData> {
     const query = `/scripts/datum/${datumHash}/cbor`;
-    const json = await fetch(`${this.url}${query}`, {
+    const resp = await fetch(this.endpoint(query), {
       headers: this.headers(),
-    }).then((resp) => resp.json());
-
-    if (!json) {
-      throw new Error("resolveDatum: Could not parse response json");
-    }
-
-    const response = json as BlockfrostResponse<BlockfrostDatumHashResolution>;
-
-    if ("message" in response) {
-      throw blockfrostError(
-        `resolveDatum: Blockfrost threw "${response.message}"`,
-        response,
+    });
+    const response =
+      await this.parseJsonResponse<BlockfrostDatumHashResolution>(
+        resp,
+        "resolveDatum",
       );
-    }
 
     return PlutusData.fromCbor(HexBlob(response.cbor));
   }
@@ -452,7 +475,7 @@ export class Blockfrost extends Provider {
       new Promise((resolve) => setTimeout(resolve, ms));
 
     const checkConfirmation = async () => {
-      const response = await fetch(`${this.url}${query}`, {
+      const response = await fetch(this.endpoint(query), {
         headers: this.headers(),
       });
 
@@ -503,7 +526,7 @@ export class Blockfrost extends Provider {
    */
   async postTransactionToChain(tx: Transaction): Promise<TransactionId> {
     const query = "/tx/submit";
-    const response = await fetch(`${this.url}${query}`, {
+    const response = await fetch(this.endpoint(query), {
       method: "POST",
       headers: {
         "Content-Type": "application/cbor",
@@ -522,7 +545,8 @@ export class Blockfrost extends Provider {
       );
     }
 
-    const txId = (await response.json()) as string;
+    const raw = (await response.text()).trim();
+    const txId = raw.startsWith('"') ? (JSON.parse(raw) as string) : raw;
     return TransactionId(txId);
   }
 
@@ -541,6 +565,10 @@ export class Blockfrost extends Provider {
     tx: Transaction,
     additionalUtxos?: TransactionUnspentOutput[],
   ): Promise<Redeemers> {
+    if (this.evaluator) {
+      return this.evaluator(tx, additionalUtxos ?? []);
+    }
+
     const currentRedeemers = tx.witnessSet().redeemers()?.values();
     if (!currentRedeemers || currentRedeemers.length === 0) {
       throw new Error(`evaluateTransaction: No Redeemers found in transaction`);
@@ -576,7 +604,7 @@ export class Blockfrost extends Provider {
     };
 
     const query = "/utils/txs/evaluate/utxos";
-    const response = await fetch(`${this.url}${query}`, {
+    const response = await fetch(this.endpoint(query), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -598,14 +626,10 @@ export class Blockfrost extends Provider {
       );
     }
 
-    const json =
-      (await response.json()) as BlockfrostResponse<BlockfrostRedeemer>;
-    if ("message" in json) {
-      throw blockfrostError(
-        `evaluateTransaction: Blockfrost threw "${json.message}"`,
-        json,
-      );
-    }
+    const json = await this.parseJsonResponse<BlockfrostRedeemer>(
+      response,
+      "evaluateTransaction",
+    );
 
     const evaledRedeemers: Set<Redeemer> = new Set();
 
@@ -653,24 +677,12 @@ export class Blockfrost extends Provider {
     }
 
     const typeQuery = `/scripts/${scriptHash}`;
-    const typeJson = await fetch(`${this.url}${typeQuery}`, {
+    const typeResp = await fetch(this.endpoint(typeQuery), {
       headers: this.headers(),
-    }).then((resp) => resp.json());
-
-    if (!typeJson) {
-      throw new Error("getScriptRef: Could not parse response json");
-    }
-
-    const typeResponse = typeJson as BlockfrostResponse<{
+    });
+    const typeResponse = await this.parseJsonResponse<{
       type: "timelock" | "plutusV1" | "plutusV2" | "plutusV3";
-    }>;
-
-    if ("message" in typeResponse) {
-      throw blockfrostError(
-        `getScriptRef: Blockfrost threw "${typeResponse.message}"`,
-        typeResponse,
-      );
-    }
+    }>(typeResp, "getScriptRef");
 
     const type = typeResponse.type;
     if (type == "timelock") {
@@ -678,24 +690,12 @@ export class Blockfrost extends Provider {
     }
 
     const cborQuery = `/scripts/${scriptHash}/cbor`;
-    const cborJson = await fetch(`${this.url}${cborQuery}`, {
+    const cborResp = await fetch(this.endpoint(cborQuery), {
       headers: this.headers(),
-    }).then((resp) => resp.json());
-
-    if (!cborJson) {
-      throw new Error("getScriptRef: Could not parse response json");
-    }
-
-    const cborResponse = cborJson as BlockfrostResponse<{
+    });
+    const cborResponse = await this.parseJsonResponse<{
       cbor: string;
-    }>;
-
-    if ("message" in cborResponse) {
-      throw blockfrostError(
-        `getScriptRef: Blockfrost threw "${cborResponse.message}"`,
-        cborResponse,
-      );
-    }
+    }>(cborResp, "getScriptRef");
 
     const cbor = HexBlob(cborResponse.cbor);
 
@@ -739,7 +739,7 @@ export class Blockfrost extends Provider {
     for (;;) {
       const pagination = `count=${maxPageCount}&page=${page}`;
       const query = `/scripts/${scriptHash}/utxos?${pagination}`;
-      const resp = await fetch(`${this.url}${query}`, {
+      const resp = await fetch(this.endpoint(query), {
         headers: this.headers(),
       });
 
@@ -749,20 +749,10 @@ export class Blockfrost extends Provider {
         return undefined;
       }
 
-      const json = await resp.json();
-
-      if (!json) {
-        throw new Error("resolveScriptRef: Could not parse response json");
-      }
-
-      const response = json as BlockfrostResponse<BlockfrostUTxO[]>;
-
-      if ("message" in response) {
-        throw blockfrostError(
-          `resolveScriptRef: Blockfrost threw "${response.message}"`,
-          response,
-        );
-      }
+      const response = await this.parseJsonResponse<BlockfrostUTxO[]>(
+        resp,
+        "resolveScriptRef",
+      );
 
       const match = response.find(
         (utxo) => !expectedAddress || utxo.address === expectedAddress,

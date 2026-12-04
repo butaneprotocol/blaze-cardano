@@ -1,6 +1,6 @@
-import * as C from "@cardano-sdk/core";
-import type { OpaqueString } from "@cardano-sdk/util";
-import { HexBlob, typedHex } from "@cardano-sdk/util";
+import * as C from "@laceio/cardano/core";
+import type { OpaqueString } from "@laceio/cardano/util";
+import { HexBlob, typedHex } from "@laceio/cardano/util";
 import type {
   PolicyId,
   PaymentAddress,

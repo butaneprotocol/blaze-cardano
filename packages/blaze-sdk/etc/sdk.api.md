@@ -5,16 +5,16 @@
 ```ts
 
 import * as bip39 from '@scure/bip39';
-import * as C from '@cardano-sdk/core';
-import { Cardano } from '@cardano-sdk/core';
-import * as Crypto from '@cardano-sdk/crypto';
+import * as C from '@laceio/cardano/core';
+import { Cardano } from '@laceio/cardano/core';
+import * as Crypto from '@laceio/cardano/crypto';
 import { Exact } from '@blaze-cardano/data';
-import { HexBlob } from '@cardano-sdk/util';
-import { OpaqueString } from '@cardano-sdk/util';
+import { HexBlob } from '@laceio/cardano/util';
+import { OpaqueString } from '@laceio/cardano/util';
 import * as Schema from '@cardano-ogmios/schema';
-import { Serialization } from '@cardano-sdk/core';
+import { Serialization } from '@laceio/cardano/core';
 import { TArray } from '@blaze-cardano/data';
-import { typedHex } from '@cardano-sdk/util';
+import { typedHex } from '@laceio/cardano/util';
 import { Unwrapped } from '@blaze-cardano/ogmios';
 import { wordlist } from '@scure/bip39/wordlists/english';
 
@@ -147,6 +147,7 @@ export class Blaze<ProviderType extends Provider, WalletType extends Wallet> {
     readonly params: ProtocolParameters;
     // (undocumented)
     readonly provider: ProviderType;
+    signSubTransaction(subTx: SubTransaction): Promise<SubTransaction>;
     signTransaction(tx: Transaction): Promise<Transaction>;
     submitTransaction(tx: Transaction, useProvider?: boolean): Promise<TransactionId>;
     // (undocumented)
@@ -613,6 +614,8 @@ declare namespace Core {
         StakeDeregistration,
         StakeRegistration,
         StakeRegistrationCertificateTypes,
+        SubTransaction,
+        SubTransactionBody,
         TimelockExpiry,
         TimelockStart,
         TokenMap,
@@ -894,6 +897,7 @@ export class HotSingleWallet implements Wallet {
     readonly networkId: NetworkId;
     postTransaction(tx: Transaction): Promise<TransactionId>;
     signData(address: Address, payload: string): Promise<CIP30DataSignature>;
+    signSubTransaction(subTx: SubTransaction, partialSign?: boolean, signWithStakeKey?: boolean): Promise<TransactionWitnessSet>;
     signTransaction(tx: Transaction, partialSign?: boolean, signWithStakeKey?: boolean): Promise<TransactionWitnessSet>;
 }
 
@@ -924,6 +928,7 @@ export class HotWallet implements Wallet {
     // (undocumented)
     readonly rewardAddress: RewardAddress | undefined;
     signData(address: Address, payload: string): Promise<CIP30DataSignature>;
+    signSubTransaction(subTx: SubTransaction, partialSign?: boolean, signWithStakeKey?: boolean): Promise<TransactionWitnessSet>;
     signTransaction(tx: Transaction, partialSign?: boolean, signWithStakeKey?: boolean): Promise<TransactionWitnessSet>;
 }
 
@@ -1522,7 +1527,7 @@ export type SelectionResult = {
 };
 
 // @public
-const setInConwayEra: (value: boolean) => false;
+const setInConwayEra: (value: boolean) => boolean;
 
 // @public
 function sha2_256(data: HexBlob): Hash32ByteBase16;
@@ -1552,6 +1557,11 @@ const SLOT_CONFIG_NETWORK: {
         slotLength: number;
     };
     Preprod: {
+        zeroTime: number;
+        zeroSlot: number;
+        slotLength: number;
+    };
+    Sanchonet: {
         zeroTime: number;
         zeroSlot: number;
         slotLength: number;
@@ -1606,6 +1616,18 @@ const StakeRegistrationCertificateTypes: readonly [C.Cardano.CertificateType.Sta
 
 // @public
 export const stringifyBigint: typeof JSON.stringify;
+
+// @public (undocumented)
+const SubTransaction: typeof C.Serialization.SubTransaction;
+
+// @public (undocumented)
+type SubTransaction = C.Serialization.SubTransaction;
+
+// @public (undocumented)
+const SubTransactionBody: typeof C.Serialization.SubTransactionBody;
+
+// @public (undocumented)
+type SubTransactionBody = C.Serialization.SubTransactionBody;
 
 // @public (undocumented)
 const TimelockExpiry: typeof C.Serialization.TimelockExpiry;
@@ -1698,7 +1720,7 @@ export class TxBuilder {
     constructor(params: ProtocolParameters, tracing?: boolean);
     addAdditionalSigners(amount: number): TxBuilder;
     addDelegation(delegator: Credential, poolId: PoolId, redeemer?: PlutusData): TxBuilder;
-    addDeregisterStake(credential: Credential, redeemer?: PlutusData): TxBuilder;
+    addDeregisterStake(credential: Credential, redeemer?: PlutusData, deposit?: bigint): TxBuilder;
     addInput<T extends TypedScript<PlutusData, PlutusData> = TypedScript<PlutusData, PlutusData>>(utxo: TransactionUnspentOutput, redeemer?: TypedScriptRedeemer<T> | DeferredRedeemer, unhashDatum?: TypedScriptDatum<T>): TxBuilder;
     addMint(policy: PolicyId, assets: Map<AssetName, bigint>, redeemer?: PlutusData | DeferredRedeemer): this;
     addOutput(output: TransactionOutput): TxBuilder;
@@ -1716,6 +1738,7 @@ export class TxBuilder {
     addRegisterPool(poolParameters: PoolParameters): TxBuilder;
     addRegisterStake(credential: Credential, redeemer?: PlutusData): this;
     addRequiredSigner(signer: Ed25519KeyHashHex): TxBuilder;
+    addRequiredTopLevelGuard(credential: Credential, data?: PlutusData): TxBuilder;
     addRetirePool(poolId: PoolId, epoch: EpochNo): TxBuilder;
     addUnregisterDRep(drep: Credential, refund: bigint, redeemer?: PlutusData): TxBuilder;
     addUnspentOutputs(utxos: TransactionUnspentOutput[]): TxBuilder;
@@ -1729,9 +1752,15 @@ export class TxBuilder {
     burnAssets(policy: PolicyId, assets: Map<AssetName, bigint>, redeemer?: PlutusData): TxBuilder;
     protected calculateFees(): void;
     complete(params?: UseCoinSelectionArgs): Promise<Transaction>;
+    completeSubTransaction(imbalance?: Value_2): Promise<SubTransaction>;
     delegate(poolId: PoolId, redeemer?: PlutusData): this;
     deployScript(script: Script, address?: Address): TxBuilder;
     enableTracing(enabled: boolean): TxBuilder;
+    estimateSubTransaction(surplus?: Value_2): Promise<{
+        deficit: Value_2;
+        fee: bigint;
+        signedSize: number;
+    }>;
     protected getScriptData(tw: TransactionWitnessSet): IScriptData | undefined;
     lockAssets(address: Address, value: Value_2, datum: Datum, scriptReference?: Script): TxBuilder;
     lockLovelace(address: Address, lovelace: bigint, datum: Datum, scriptReference?: Script): TxBuilder;
@@ -1931,6 +1960,7 @@ export abstract class Wallet {
     abstract getUsedAddresses(): Promise<Address[]>;
     abstract postTransaction(tx: Transaction): Promise<TransactionId>;
     abstract signData(address: Address, payload: string): Promise<CIP30DataSignature>;
+    signSubTransaction?(subTx: SubTransaction, partialSign: boolean): Promise<TransactionWitnessSet>;
     abstract signTransaction(tx: Transaction, partialSign: boolean): Promise<TransactionWitnessSet>;
 }
 
