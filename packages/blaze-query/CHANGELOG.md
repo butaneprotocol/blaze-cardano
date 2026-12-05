@@ -1,5 +1,28 @@
 # @blaze-cardano/query
 
+## 0.7.0
+
+### Minor Changes
+
+- b7a7f21: Improve `Blockfrost` provider compatibility with alternative Blockfrost-compatible backends such as Dolos MiniBF:
+  - Support optional `url`, `projectId`, and `evaluator` options in the `Blockfrost` constructor, and normalize base URL / path joining so requests don't emit double slashes (`//`).
+  - Accept plain-text transaction ID responses from `/tx/submit` in addition to JSON-quoted strings.
+  - Handle empty or non-JSON error responses cleanly while preserving the HTTP `status` on thrown errors.
+
+- 2508339: Migrate `@blaze-cardano/core` from the deprecated `@cardano-sdk/{core,crypto,util}` packages to `@laceio/cardano@^0.1.1`.
+
+  Notes for consumers:
+  - Branded hex/hash types (such as `HexBlob` and `DatumHash`) are now strictly enforced by TypeScript via `type-fest`; wrap raw strings with constructors like `HexBlob(...)` or `DatumHash(...)`.
+  - Projects that also depend on legacy `@cardano-sdk/*` packages should convert `Serialization.*` class instances across the boundary via `toCbor()` / `fromCbor()`.
+
+- 46aa4f3: Remove the Maestro provider. Maestro is deprecated and will not support the Dijkstra hardfork; use `Blockfrost`, `Kupmios` or a `RoutedProvider` instead.
+
+### Patch Changes
+
+- Updated dependencies [2508339]
+- Updated dependencies [08b4f89]
+  - @blaze-cardano/core@0.11.0
+
 ## 0.6.4
 
 ### Patch Changes

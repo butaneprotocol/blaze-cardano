@@ -1,5 +1,29 @@
 # @blaze-cardano/emulator
 
+## 0.6.0
+
+### Minor Changes
+
+- 2508339: Migrate `@blaze-cardano/core` from the deprecated `@cardano-sdk/{core,crypto,util}` packages to `@laceio/cardano@^0.1.1`.
+
+  Notes for consumers:
+  - Branded hex/hash types (such as `HexBlob` and `DatumHash`) are now strictly enforced by TypeScript via `type-fest`; wrap raw strings with constructors like `HexBlob(...)` or `DatumHash(...)`.
+  - Projects that also depend on legacy `@cardano-sdk/*` packages should convert `Serialization.*` class instances across the boundary via `toCbor()` / `fromCbor()`.
+
+### Patch Changes
+
+- Updated dependencies [b7a7f21]
+- Updated dependencies [5bbfc03]
+- Updated dependencies [2508339]
+- Updated dependencies [46aa4f3]
+- Updated dependencies [08b4f89]
+  - @blaze-cardano/query@0.7.0
+  - @blaze-cardano/tx@0.16.0
+  - @blaze-cardano/core@0.11.0
+  - @blaze-cardano/sdk@0.4.0
+  - @blaze-cardano/wallet@0.7.0
+  - @blaze-cardano/vm@0.3.4
+
 ## 0.5.4
 
 ### Patch Changes
