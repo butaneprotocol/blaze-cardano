@@ -1,5 +1,18 @@
 # script-deploy-ci
 
+## 0.1.6
+
+### Patch Changes
+
+- Updated dependencies [b7a7f21]
+- Updated dependencies [2508339]
+- Updated dependencies [46aa4f3]
+- Updated dependencies [08b4f89]
+  - @blaze-cardano/query@0.7.0
+  - @blaze-cardano/core@0.11.0
+  - @blaze-cardano/wallet@0.7.0
+  - @blaze-cardano/deploy@2.0.0
+
 ## 0.1.5
 
 ### Patch Changes

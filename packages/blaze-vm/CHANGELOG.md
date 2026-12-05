@@ -1,5 +1,14 @@
 # @blaze-cardano/vm
 
+## 0.3.4
+
+### Patch Changes
+
+- Updated dependencies [2508339]
+- Updated dependencies [08b4f89]
+  - @blaze-cardano/core@0.11.0
+  - @blaze-cardano/uplc@0.5.5
+
 ## 0.3.3
 
 ### Patch Changes

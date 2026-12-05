@@ -1,5 +1,34 @@
 # @blaze-cardano/tx
 
+## 0.16.0
+
+### Minor Changes
+
+- 5bbfc03: Emit Conway+ `Unregistration` (cert type 8, with explicit deposit refund) from `TxBuilder.addDeregisterStake` instead of the legacy Shelley `StakeDeregistration` (cert type 1), which is removed in Dijkstra. Also align `addDeregisterStake` credential witness handling with `addRegisterStake` (key credentials add a required witness and reject redeemers; script credentials without a redeemer are treated as native scripts), handle cert kinds 7 and 8 in `updateRequiredWitnesses`, and add an optional `deposit?: bigint` override parameter.
+
+  Note: like Conway `Registration` (cert type 7), evaluating a transaction containing a type-8 `Unregistration` certificate with the local UPLC evaluator requires a Plutus V3 script context (Plutus V1/V2 scripts fail script context translation in `uplc`).
+
+- 2508339: Migrate `@blaze-cardano/core` from the deprecated `@cardano-sdk/{core,crypto,util}` packages to `@laceio/cardano@^0.1.1`.
+
+  Notes for consumers:
+  - Branded hex/hash types (such as `HexBlob` and `DatumHash`) are now strictly enforced by TypeScript via `type-fest`; wrap raw strings with constructors like `HexBlob(...)` or `DatumHash(...)`.
+  - Projects that also depend on legacy `@cardano-sdk/*` packages should convert `Serialization.*` class instances across the boundary via `toCbor()` / `fromCbor()`.
+
+- 08b4f89: Build and sign CIP-0118 sub-transactions.
+  - `TxBuilder.completeSubTransaction(imbalance?)` completes a builder as a sub-transaction: no fee and no collateral, leaving exactly `imbalance` for the rest of the batch (positive: a surplus the batch collects; negative: a deficit the batch supplies). Plutus scripts are refused: CIP-0118 forbids PlutusV1-V3 in sub-transactions, and PlutusV4 is not supported yet.
+  - `TxBuilder.estimateSubTransaction(surplus?)` estimates a sub-transaction without changing the builder: the deficit the wallet can't cover, the fee it adds to its top-level transaction, and its signed size.
+  - `TxBuilder.addRequiredTopLevelGuard(credential, data?)` sets a sub-transaction's `required_top_level_guards`.
+  - `Wallet.signSubTransaction` (optional; implemented by `HotWallet` and `HotSingleWallet`) and `Blaze.signSubTransaction` sign a sub-transaction.
+  - `@blaze-cardano/core` exports `SubTransaction` and `SubTransactionBody`.
+  - `TxBuilder` runs each pre-complete hook once per builder: after a failed completion, only hooks that didn't finish run again on the next call.
+
+### Patch Changes
+
+- Updated dependencies [2508339]
+- Updated dependencies [08b4f89]
+  - @blaze-cardano/core@0.11.0
+  - @blaze-cardano/vm@0.3.4
+
 ## 0.15.4
 
 ### Patch Changes
