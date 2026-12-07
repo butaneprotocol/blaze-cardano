@@ -60,6 +60,10 @@ export class Blaze<ProviderType extends Provider, WalletType extends Wallet> {
           .useEvaluator(
             (x, y) => this.provider.evaluateTransaction(x, y),
             false,
+          )
+          .useUtxoResolver(
+            (txIns) => this.provider.resolveUnspentOutputs(txIns),
+            false,
           );
       });
   }

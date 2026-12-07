@@ -63,6 +63,38 @@ describe("HotWallet", () => {
     );
   });
 
+  const verifies = (
+    [vkey, signature]: [Core.Ed25519PublicKeyHex, Core.Ed25519SignatureHex],
+    tx: Core.Transaction | Core.SubTransaction,
+  ) =>
+    Core.Ed25519PublicKey.fromHex(vkey).verify(
+      Core.Ed25519Signature.fromHex(signature),
+      Core.HexBlob(tx.getId()),
+    );
+
+  const topLevelTransaction = (guards: Core.Serialization.Guards) => {
+    const body = new Core.TransactionBody(
+      Core.CborSet.fromCore(
+        [
+          new Core.TransactionInput(
+            Core.TransactionId("ab".repeat(32)),
+            0n,
+          ).toCore(),
+        ],
+        Core.TransactionInput.fromCore,
+      ),
+      [
+        new Core.TransactionOutput(
+          Core.Address.fromBech32(expectedAddress),
+          new Core.Value(2_000_000n),
+        ),
+      ],
+      200_000n,
+    );
+    body.setGuards(guards);
+    return new Core.Transaction(body, new Core.TransactionWitnessSet());
+  };
+
   describe("signing a sub-transaction", () => {
     const subTransaction = (guards?: Core.Serialization.Guards) => {
       const body = new Core.SubTransactionBody(
@@ -85,14 +117,6 @@ describe("HotWallet", () => {
       if (guards) body.setGuards(guards);
       return new Core.SubTransaction(body, new Core.TransactionWitnessSet());
     };
-    const verifies = (
-      [vkey, signature]: [Core.Ed25519PublicKeyHex, Core.Ed25519SignatureHex],
-      subTx: Core.SubTransaction,
-    ) =>
-      Core.Ed25519PublicKey.fromHex(vkey).verify(
-        Core.Ed25519Signature.fromHex(signature),
-        Core.HexBlob(subTx.getId()),
-      );
 
     it("signs the sub-transaction id with the payment key", async () => {
       const subTx = subTransaction();
@@ -132,6 +156,50 @@ describe("HotWallet", () => {
       const vkeys = witnesses.vkeys()!.toCore();
       expect(vkeys).toHaveLength(2);
       expect(vkeys.every((vkey) => verifies(vkey, subTx))).toBe(true);
+    });
+  });
+
+  describe("signing a top-level transaction with credential-form guards", () => {
+    it("adds the stake key when body.guards() names it alongside a script guard", async () => {
+      const stakeKeyHash = Core.Hash28ByteBase16(
+        wallet.address.getProps().delegationPart!.hash,
+      );
+      const tx = topLevelTransaction(
+        Core.Serialization.Guards.fromCredentials([
+          { type: Core.CredentialType.KeyHash, hash: stakeKeyHash },
+          {
+            type: Core.CredentialType.ScriptHash,
+            hash: Core.Hash28ByteBase16("cd".repeat(28)),
+          },
+        ]),
+      );
+
+      const witnesses = await wallet.signTransaction(tx, true);
+
+      const vkeys = witnesses.vkeys()!.toCore();
+      expect(vkeys).toHaveLength(2);
+      expect(vkeys.every((vkey) => verifies(vkey, tx))).toBe(true);
+    });
+
+    it("does not add the stake key when credential-form guards do not name it", async () => {
+      const tx = topLevelTransaction(
+        Core.Serialization.Guards.fromCredentials([
+          {
+            type: Core.CredentialType.KeyHash,
+            hash: Core.Hash28ByteBase16("11".repeat(28)),
+          },
+          {
+            type: Core.CredentialType.ScriptHash,
+            hash: Core.Hash28ByteBase16("cd".repeat(28)),
+          },
+        ]),
+      );
+
+      const witnesses = await wallet.signTransaction(tx, true);
+
+      const vkeys = witnesses.vkeys()!.toCore();
+      expect(vkeys).toHaveLength(1);
+      expect(verifies(vkeys[0]!, tx)).toBe(true);
     });
   });
 });
