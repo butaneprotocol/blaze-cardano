@@ -128,12 +128,8 @@ function assertBatchValueConservation(
     if (body.mint()) {
       net = value.merge(net, new Serialization.Value(0n, body.mint()));
     }
-    for (const [idx, output] of body.outputs().entries()) {
+    for (const output of body.outputs()) {
       net = value.sub(net, output.amount());
-      utxoMap.set(
-        new TransactionInput(subTx.getId(), BigInt(idx)).toCbor(),
-        output,
-      );
     }
     if (body.donation()) {
       net = value.sub(net, value.makeValue(body.donation()!));
@@ -423,7 +419,7 @@ describe("Top-level CIP-0118 batching", () => {
     });
   });
 
-  describe("value balancing, Babel fees & intra-batch spends", () => {
+  describe("value balancing, Babel fees & pre-batch UTxO resolution", () => {
     it("balances a Babel-fee sub-transaction: batcher covers lovelace deficit + fee and collects token surplus", async () => {
       const aliceUtxo = utxo(
         1,
@@ -694,8 +690,9 @@ describe("Top-level CIP-0118 batching", () => {
       );
     });
 
-    it("resolves intra-batch spends when sub-tx B or the top-level tx spends an output of sub-tx A", async () => {
+    it("rejects intra-batch spends and reference inputs across sub-transactions and the top-level tx without calling utxoResolver", async () => {
       const aliceUtxo = utxo(1, value.makeValue(20_000_000n), aliceAddress);
+      const bobUtxo = utxo(3, value.makeValue(20_000_000n), bobAddress);
       const batcherUtxo = utxo(2, value.makeValue(20_000_000n), batcherAddress);
 
       // Sub-tx A sends 6 ADA to Bob (output 0) and 4 ADA to Batcher (output 1)
@@ -715,52 +712,86 @@ describe("Top-level CIP-0118 batching", () => {
         subA.body().outputs()[1]!,
       );
 
-      // Sub-tx B spends subA's output 0 (intra-batch!) and leaves 1 ADA surplus
-      const subB = attachFakeVkey(
+      // 1) Sub-tx B spending earlier sub-tx A's output (even if passed in options.utxos)
+      const subBSpend = attachFakeVkey(
         await builderFor(bobAddress, [subAOut0])
           .payLovelace(aliceAddress, 5_000_000n)
           .completeSubTransaction(value.makeValue(1_000_000n)),
         2,
       );
-
-      // Top-level tx spends subA's output 1 directly; notice subB doesn't need options.utxos!
-      const tx = await builderFor(batcherAddress, [batcherUtxo])
-        .addSubTransaction(subA, { utxos: [aliceUtxo] })
-        .addSubTransaction(subB)
-        .addInput(subAOut1)
-        .complete();
-
-      const batcherChange = tx.body().outputs()[0]!;
-      // Batcher spent subAOut1 (4 ADA) + subB left 1 ADA surplus, minus fee (no batcherUtxo needed!)
-      expect(batcherChange.amount().coin()).toBe(5_000_000n - tx.body().fee());
-      assertBatchValueConservation(tx, [aliceUtxo, batcherUtxo]);
-    });
-
-    it("rejects forward or self intra-batch references immediately without calling utxoResolver", async () => {
-      const aliceUtxo = utxo(1, value.makeValue(20_000_000n), aliceAddress);
-      const batcherUtxo = utxo(2, value.makeValue(20_000_000n), batcherAddress);
-
-      const subA = await builderFor(aliceAddress, [aliceUtxo])
-        .payLovelace(bobAddress, 6_000_000n)
-        .completeSubTransaction();
-      const subAOut0 = new TransactionUnspentOutput(
-        new TransactionInput(subA.getId(), 0n),
-        subA.body().outputs()[0]!,
-      );
-      const subB = await builderFor(bobAddress, [subAOut0])
-        .payLovelace(aliceAddress, 5_000_000n)
-        .completeSubTransaction(value.makeValue(1_000_000n));
-
       const resolver = vi.fn(async () => []);
-      // Adding subB BEFORE subA means subB references a later sub-tx in the batch
       await expect(
         builderFor(batcherAddress, [batcherUtxo])
           .useUtxoResolver(resolver)
-          .addSubTransaction(subB)
+          .addSubTransaction(subA, { utxos: [aliceUtxo] })
+          .addSubTransaction(subBSpend, { utxos: [subAOut0] })
+          .complete(),
+      ).rejects.toThrow(
+        /cannot spend or reference output .* in the same batch/,
+      );
+      expect(resolver).not.toHaveBeenCalled();
+
+      // 2) Sub-tx B referencing earlier sub-tx A's output as a reference input
+      const subBRef = attachFakeVkey(
+        await builderFor(bobAddress, [bobUtxo])
+          .addReferenceInput(subAOut0)
+          .payLovelace(aliceAddress, 5_000_000n)
+          .completeSubTransaction(),
+        2,
+      );
+      await expect(
+        builderFor(batcherAddress, [batcherUtxo])
+          .useUtxoResolver(resolver)
+          .addSubTransaction(subA, { utxos: [aliceUtxo] })
+          .addSubTransaction(subBRef, { utxos: [bobUtxo] })
+          .complete(),
+      ).rejects.toThrow(
+        /cannot spend or reference output .* in the same batch/,
+      );
+      expect(resolver).not.toHaveBeenCalled();
+
+      // 3) Forward reference (sub-tx B added before sub-tx A)
+      await expect(
+        builderFor(batcherAddress, [batcherUtxo])
+          .useUtxoResolver(resolver)
+          .addSubTransaction(subBSpend)
           .addSubTransaction(subA, { utxos: [aliceUtxo] })
           .complete(),
-      ).rejects.toThrow(/itself or a later sub-transaction/);
+      ).rejects.toThrow(
+        /cannot spend or reference output .* in the same batch/,
+      );
       expect(resolver).not.toHaveBeenCalled();
+
+      // 4) Top-level transaction spending or referencing a sub-tx output
+      await expect(
+        builderFor(batcherAddress, [batcherUtxo])
+          .useUtxoResolver(resolver)
+          .addSubTransaction(subA, { utxos: [aliceUtxo] })
+          .addInput(subAOut1)
+          .complete(),
+      ).rejects.toThrow(
+        /top-level transaction cannot spend or reference output/,
+      );
+
+      await expect(
+        builderFor(batcherAddress, [batcherUtxo])
+          .useUtxoResolver(resolver)
+          .addSubTransaction(subA, { utxos: [aliceUtxo] })
+          .addReferenceInput(subAOut1)
+          .complete(),
+      ).rejects.toThrow(
+        /top-level transaction cannot spend or reference output/,
+      );
+
+      await expect(
+        builderFor(batcherAddress, [batcherUtxo])
+          .useUtxoResolver(resolver)
+          .addSubTransaction(subA, { utxos: [aliceUtxo] })
+          .provideCollateral([subAOut1])
+          .complete(),
+      ).rejects.toThrow(
+        /top-level transaction cannot spend or reference output/,
+      );
     });
 
     it("auto-resolves missing sub-transaction UTxOs via useUtxoResolver, and skips calls when supplied locally", async () => {

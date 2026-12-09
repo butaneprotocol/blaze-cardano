@@ -25,6 +25,7 @@ import type {
   CredentialCore,
   Vote,
   TransactionId,
+  TransactionUnspentOutput,
 } from "@blaze-cardano/core";
 import {
   AuxiliaryData,
@@ -33,7 +34,6 @@ import {
   HexBlob,
   CborSet,
   TransactionInput,
-  TransactionUnspentOutput,
   TransactionBody,
   Transaction,
   SubTransaction,
@@ -1642,12 +1642,12 @@ export class TxBuilder {
       bigintMax(this.fee, this.minimumFee),
     );
 
-    // Fold net imbalances of attached CIP-0118 sub-transactions in batch order.
-    this.forEachSubTransactionWithOutputs((subTx, producedSoFar) => {
+    // Fold net imbalances of attached CIP-0118 sub-transactions against pre-batch UTxOs.
+    for (const subTx of this.subTransactions) {
       tilt = value.merge(
         tilt,
         this.computeBodyNetValue(subTx.body(), (input) => {
-          const utxo = this.lookupSubTransactionUtxo(input, producedSoFar);
+          const utxo = this.lookupSubTransactionUtxo(input);
           if (!utxo) {
             throw new Error(
               `TxBuilder: could not resolve UTxO ${input.transactionId()}#${input.index()} referenced by sub-transaction ${subTx.getId()}`,
@@ -1656,7 +1656,7 @@ export class TxBuilder {
           return utxo;
         }),
       );
-    });
+    }
 
     return tilt;
   }
@@ -1903,7 +1903,7 @@ export class TxBuilder {
         }
       }
 
-      this.forEachSubTransactionWithOutputs((subTx, producedSoFar) => {
+      for (const subTx of this.subTransactions) {
         const subBody = subTx.body();
         const subInputs = [
           ...subBody.inputs().values(),
@@ -1913,14 +1913,14 @@ export class TxBuilder {
           const key = input.toCbor();
           if (seenInputKeys.has(key)) continue;
           seenInputKeys.add(key);
-          const scriptRef = this.lookupSubTransactionUtxo(input, producedSoFar)
+          const scriptRef = this.lookupSubTransactionUtxo(input)
             ?.output()
             .scriptRef();
           if (scriptRef) {
             refScripts.push(scriptRef);
           }
         }
-      });
+      }
 
       if (refScripts.length > 0) {
         refScriptFee += calculateReferenceScriptFee(refScripts, this.params);
@@ -3631,39 +3631,11 @@ export class TxBuilder {
     this.body.setGuards(Serialization.Guards.fromCredentials(credentials));
   }
 
-  /**
-   * Iterates attached sub-transactions in batch order while maintaining the map
-   * of outputs produced by earlier sub-transactions for intra-batch resolution.
-   */
-  private forEachSubTransactionWithOutputs(
-    fn: (
-      subTx: SubTransaction,
-      producedSoFar: ReadonlyMap<string, TransactionUnspentOutput>,
-    ) => void,
-  ): void {
-    if (this.subTransactions.length === 0) return;
-    const producedSoFar = new Map<string, TransactionUnspentOutput>();
-    for (const subTx of this.subTransactions) {
-      fn(subTx, producedSoFar);
-      const subTxId = subTx.getId();
-      const outputs = subTx.body().outputs();
-      for (let i = 0; i < outputs.length; i++) {
-        const input = new TransactionInput(subTxId, BigInt(i));
-        producedSoFar.set(
-          input.toCbor(),
-          new TransactionUnspentOutput(input, outputs[i]!),
-        );
-      }
-    }
-  }
-
-  /** Resolves a single input referenced by a sub-transaction from local sources and earlier batch outputs. */
+  /** Resolves a single pre-batch input referenced by a sub-transaction from local sources. */
   private lookupSubTransactionUtxo(
     input: TransactionInput,
-    producedSoFar: ReadonlyMap<string, TransactionUnspentOutput>,
   ): TransactionUnspentOutput | undefined {
-    const key = input.toCbor();
-    const direct = this.subTransactionUtxos.get(key) ?? producedSoFar.get(key);
+    const direct = this.subTransactionUtxos.get(input.toCbor());
     if (direct) return direct;
 
     for (const utxo of this.utxoScope.values()) {
@@ -3676,11 +3648,26 @@ export class TxBuilder {
   }
 
   /**
-   * Resolves any inputs or reference inputs of attached sub-transactions that are not
-   * already available locally or produced by earlier sub-transactions in the batch,
-   * caching every resolved external UTxO into `subTransactionUtxos` for O(1) lookup and evaluation.
+   * Validates that no input, reference input, or collateral input in the batch references an
+   * output created by a sub-transaction in the same batch (Dijkstra requires all batch inputs
+   * to exist in the pre-batch UTxO set), then resolves any missing external sub-transaction UTxOs
+   * and caches them into `subTransactionUtxos` for O(1) lookup and evaluation.
    */
   private async resolveSubTransactionUtxos(): Promise<void> {
+    const topLevelInputs: TransactionInput[] = [
+      ...this.body.inputs().values(),
+      ...(this.body.referenceInputs()?.values() ?? []),
+      ...(this.body.collateral()?.values() ?? []),
+      ...[...this.collateralUtxos.values()].map((utxo) => utxo.input()),
+    ];
+    for (const input of topLevelInputs) {
+      if (this.subTransactionIds.has(input.transactionId())) {
+        throw new Error(
+          `TxBuilder complete: top-level transaction cannot spend or reference output ${input.transactionId()}#${input.index()} created by a sub-transaction in the same batch`,
+        );
+      }
+    }
+
     const collectMissing = (): Array<{
       input: TransactionInput;
       subTxId: TransactionId;
@@ -3691,7 +3678,7 @@ export class TxBuilder {
       }> = [];
       const seenMissing = new Set<string>();
 
-      this.forEachSubTransactionWithOutputs((subTx, producedSoFar) => {
+      for (const subTx of this.subTransactions) {
         const subTxId = subTx.getId();
         const body = subTx.body();
         const needed = [
@@ -3699,27 +3686,27 @@ export class TxBuilder {
           ...(body.referenceInputs()?.values() ?? []),
         ];
         for (const input of needed) {
+          if (this.subTransactionIds.has(input.transactionId())) {
+            throw new Error(
+              `TxBuilder complete: sub-transaction ${subTxId} cannot spend or reference output ${input.transactionId()}#${input.index()} created by a sub-transaction in the same batch`,
+            );
+          }
           const key = input.toCbor();
-          const resolved = this.lookupSubTransactionUtxo(input, producedSoFar);
+          const resolved = this.lookupSubTransactionUtxo(input);
           if (resolved) {
             // Cache external UTxOs (e.g. from this.utxos / this.utxoScope) so evaluate()
             // and subsequent lookups see them in O(1).
-            if (!producedSoFar.has(key) && !this.subTransactionUtxos.has(key)) {
+            if (!this.subTransactionUtxos.has(key)) {
               this.subTransactionUtxos.set(key, resolved);
             }
             continue;
-          }
-          if (this.subTransactionIds.has(input.transactionId())) {
-            throw new Error(
-              `TxBuilder complete: sub-transaction ${subTxId} references output ${input.transactionId()}#${input.index()} from itself or a later sub-transaction in the batch`,
-            );
           }
           if (!seenMissing.has(key)) {
             seenMissing.add(key);
             missing.push({ input, subTxId });
           }
         }
-      });
+      }
       return missing;
     };
 
