@@ -1,9 +1,7 @@
 import type {
-  TransactionUnspentOutput,
   TransactionWitnessPlutusData,
   Script,
   ScriptHash,
-  Ed25519KeyHashHex,
   Hash32ByteBase16,
   PolicyId,
   AssetName,
@@ -26,9 +24,12 @@ import type {
   AnchorCore,
   CredentialCore,
   Vote,
+  TransactionId,
+  TransactionUnspentOutput,
 } from "@blaze-cardano/core";
 import {
   AuxiliaryData,
+  Ed25519KeyHashHex,
   Hash28ByteBase16,
   HexBlob,
   CborSet,
@@ -96,6 +97,7 @@ import type {
   UseCoinSelectionArgs,
   DeferredRedeemer,
   RedeemerContext,
+  UtxoResolver,
 } from "./types";
 import {
   calculateMinAda,
@@ -177,6 +179,20 @@ export interface LockScriptAssetsOptions {
   stakeCredential?: Credential;
   /** Optional reference script attached to the output. */
   scriptReference?: Script;
+}
+
+/**
+ * Options for attaching a CIP-0118 sub-transaction to a top-level transaction.
+ *
+ * @experimental CIP-0118 is not live on mainnet; this API may change.
+ */
+export interface AddSubTransactionOptions {
+  /**
+   * Resolved UTxOs for inputs and reference inputs referenced by this sub-transaction.
+   * Any input already in scope, produced by an earlier sub-transaction in the batch,
+   * or resolvable via {@link TxBuilder.useUtxoResolver} does not need to be passed here.
+   */
+  utxos?: TransactionUnspentOutput[];
 }
 
 /** Error thrown when a completed transaction builder is completed again.
@@ -276,6 +292,14 @@ export class TxBuilder {
   private preCompleteHooksRun = 0;
   private requiredTopLevelGuards: Map<Credential, PlutusData | null> =
     new Map();
+  private utxoResolver?: UtxoResolver;
+  private subTransactions: SubTransaction[] = [];
+  private subTransactionIds: Set<TransactionId> = new Set();
+  private subTransactionUtxos: Map<string, TransactionUnspentOutput> =
+    new Map();
+  private subTransactionSpentInputs: Set<string> = new Set();
+  private batchRequiredGuards: Map<string, Credential> = new Map();
+  private explicitRequiredSigners: Set<Ed25519KeyHashHex> = new Set();
 
   /**
    * Constructs a new instance of the TxBuilder class.
@@ -422,6 +446,23 @@ export class TxBuilder {
   useEvaluator(evaluator: Evaluator, override = true): TxBuilder {
     if (override || !this.evaluator) {
       this.evaluator = evaluator;
+    }
+    return this;
+  }
+
+  /**
+   * Sets a UTxO resolver for the transaction builder.
+   * Used to resolve unspent outputs referenced by attached CIP-0118 sub-transactions
+   * when they were not supplied explicitly via {@link addSubTransaction}.
+   *
+   * @param {UtxoResolver} resolver - Function that resolves transaction inputs to unspent outputs.
+   * @param {boolean} [override=true] - Whether to override an existing resolver.
+   * @returns {TxBuilder} The same transaction builder.
+   * @experimental CIP-0118 is not live on mainnet; this API may change.
+   */
+  useUtxoResolver(resolver: UtxoResolver, override = true): TxBuilder {
+    if (override || !this.utxoResolver) {
+      this.utxoResolver = resolver;
     }
     return this;
   }
@@ -601,6 +642,11 @@ export class TxBuilder {
       )
     ) {
       throw new Error("Cannot add duplicate input to the transaction");
+    }
+    if (this.subTransactionSpentInputs.has(utxo.input().toCbor())) {
+      throw new Error(
+        `addInput: input ${utxo.input().transactionId()}#${utxo.input().index()} is already spent by an attached sub-transaction`,
+      );
     }
     // Add the new input to the array of inputs and update the transaction body.
     values.push(utxo.input());
@@ -1070,10 +1116,17 @@ export class TxBuilder {
    * @returns {Promise<bigint>} The total fee calculated based on the execution units of the scripts.
    */
   private async evaluate(draft_tx: Transaction): Promise<bigint> {
-    // Collect all UTXOs from the transaction's scope.
-    const allUtxos: TransactionUnspentOutput[] = Array.from(
-      this.utxoScope.values(),
-    );
+    // Collect all UTXOs from the transaction's scope (plus resolved sub-tx UTxOs).
+    const utxoByKey = new Map<string, TransactionUnspentOutput>();
+    for (const utxo of this.utxoScope.values()) {
+      utxoByKey.set(utxo.input().toCbor(), utxo);
+    }
+    for (const [key, utxo] of this.subTransactionUtxos.entries()) {
+      if (!utxoByKey.has(key)) {
+        utxoByKey.set(key, utxo);
+      }
+    }
+    const allUtxos: TransactionUnspentOutput[] = Array.from(utxoByKey.values());
     // todo: filter utxoscope to only include inputs, reference inputs, collateral inputs, not excess junk
 
     const subs =
@@ -1472,6 +1525,102 @@ export class TxBuilder {
   }
 
   /**
+   * Computes the net lovelace effect of a single certificate (positive for refunds,
+   * negative for deposits).
+   *
+   * Note: DRep registration/unregistration deposits (kinds 16 & 17) are intentionally
+   * omitted to stay aligned with existing transaction and emulator accounting.
+   */
+  private certificateNetCoin(cert: Certificate): bigint {
+    switch (cert.kind()) {
+      case 0: // Stake Registration (Shelley)
+        return -BigInt(this.params.stakeKeyDeposit);
+      case 1: // Stake Deregistration (Shelley)
+        return BigInt(this.params.stakeKeyDeposit);
+      case 3: // Pool Registration
+        return this.params.poolDeposit ? -BigInt(this.params.poolDeposit) : 0n;
+      case 4: // Pool Retirement
+        return this.params.poolDeposit ? BigInt(this.params.poolDeposit) : 0n;
+      case 7: // Registration (Conway+, with explicit deposit on cert)
+        return -cert.asRegistrationCert()!.deposit();
+      case 8: // Unregistration (Conway+, with explicit refund on cert)
+        return cert.asUnregistrationCert()!.deposit();
+      case 11: // StakeRegistrationDelegation (Conway+)
+        return -cert.asStakeRegistrationDelegationCert()!.deposit();
+      case 12: // VoteRegistrationDelegation (Conway+)
+        return -cert.asVoteRegistrationDelegationCert()!.deposit();
+      case 13: // StakeVoteRegistrationDelegation (Conway+)
+        return -cert.asStakeVoteRegistrationDelegationCert()!.deposit();
+      default:
+        return 0n;
+    }
+  }
+
+  /**
+   * Computes the net value contribution of a top-level or sub-transaction body:
+   * inputs + withdrawals + refunds + mint - outputs - deposits - proposals - donation - directDeposits - fee.
+   */
+  private computeBodyNetValue(
+    body: TransactionBody | SubTransactionBody,
+    resolveInput: (input: TransactionInput) => TransactionUnspentOutput,
+    fee: bigint = 0n,
+  ): Value {
+    let withdrawalAmount = 0n;
+    const withdrawals = body.withdrawals();
+    if (withdrawals !== undefined) {
+      for (const amount of withdrawals.values()) {
+        withdrawalAmount += amount;
+      }
+    }
+
+    let directDepositAmount = 0n;
+    const directDeposits = body.directDeposits();
+    if (directDeposits !== undefined) {
+      for (const amount of directDeposits.values()) {
+        directDepositAmount += amount;
+      }
+    }
+
+    let inputValue = new Value(withdrawalAmount);
+    let outputValue = new Value(
+      fee + (body.donation() ?? 0n) + directDepositAmount,
+    );
+    const mintValue = new Value(0n, body.mint());
+
+    for (const input of body.inputs().values()) {
+      inputValue = value.merge(
+        inputValue,
+        resolveInput(input).output().amount(),
+      );
+    }
+
+    for (const output of body.outputs()) {
+      outputValue = value.merge(outputValue, output.amount());
+    }
+
+    for (const cert of body.certs()?.values() || []) {
+      const certCoin = this.certificateNetCoin(cert);
+      if (certCoin > 0n) {
+        inputValue = value.merge(inputValue, new Value(certCoin));
+      } else if (certCoin < 0n) {
+        outputValue = value.merge(outputValue, new Value(-certCoin));
+      }
+    }
+
+    for (const proposal of body.proposalProcedures()?.values() || []) {
+      outputValue = value.merge(
+        outputValue,
+        new Value(BigInt(proposal.deposit())),
+      );
+    }
+
+    return value.merge(
+      value.merge(inputValue, value.negate(outputValue)),
+      mintValue,
+    );
+  }
+
+  /**
    * Calculates the total net change of assets from a transaction.
    * That is, all sources of assets (inputs, withrawal certificates, etc) minus all destinations (outputs, minting, fees, etc)
    * In a balanced / well-formed transaction, this should be zero
@@ -1480,101 +1629,34 @@ export class TxBuilder {
    * @throws {Error} If a corresponding UTxO for an input cannot be found.
    */
   private getAssetSurplus(): Value {
-    // Calculate withdrawal amounts.
-    let withdrawalAmount = 0n;
-    const withdrawals = this.body.withdrawals();
-    if (withdrawals !== undefined) {
-      for (const account of withdrawals.keys()) {
-        withdrawalAmount += withdrawals.get(account)!;
-      }
-    }
-    // Initialize values for input, output, and minted amounts.
-    let inputValue = new Value(withdrawalAmount);
-    let outputValue = new Value(
-      bigintMax(this.fee, this.minimumFee) + (this.body.donation() ?? 0n),
-    );
-    const mintValue = new Value(0n, this.body.mint());
-
-    // Aggregate the total input value from all inputs.
-    for (const input of this.body.inputs().values()) {
-      let utxo: TransactionUnspentOutput | undefined;
-      // Find the matching UTxO for the input.
-      for (const iterUtxo of this.utxoScope.values()) {
-        if (isEqualInput(iterUtxo.input(), input)) {
-          utxo = iterUtxo;
+    let tilt = this.computeBodyNetValue(
+      this.body,
+      (input) => {
+        for (const iterUtxo of this.utxoScope.values()) {
+          if (isEqualInput(iterUtxo.input(), input)) {
+            return iterUtxo;
+          }
         }
-      }
-      // Throw an error if a matching UTxO cannot be found.
-      if (!utxo) {
         throw new Error("Unreachable! UTxO missing!");
-      }
-      // Merge the UTxO's output amount into the total input value.
-      inputValue = value.merge(inputValue, utxo.output().amount());
-    }
+      },
+      bigintMax(this.fee, this.minimumFee),
+    );
 
-    // Aggregate the total output value from all outputs.
-    for (const output of this.body.outputs().values()) {
-      outputValue = value.merge(outputValue, output.amount());
-    }
-
-    for (const cert of this.body.certs()?.values() || []) {
-      switch (cert.kind()) {
-        case 0: // Stake Registration (Shelley)
-          outputValue = value.merge(
-            outputValue,
-            new Value(BigInt(this.params.stakeKeyDeposit)),
-          );
-          break;
-        case 1: // Stake Deregistration (Shelley)
-          inputValue = value.merge(
-            inputValue,
-            new Value(BigInt(this.params.stakeKeyDeposit)),
-          );
-          break;
-        case 3: // Pool Registration
-          if (this.params.poolDeposit) {
-            outputValue = value.merge(
-              outputValue,
-              new Value(BigInt(this.params.poolDeposit)),
+    // Fold net imbalances of attached CIP-0118 sub-transactions against pre-batch UTxOs.
+    for (const subTx of this.subTransactions) {
+      tilt = value.merge(
+        tilt,
+        this.computeBodyNetValue(subTx.body(), (input) => {
+          const utxo = this.lookupSubTransactionUtxo(input);
+          if (!utxo) {
+            throw new Error(
+              `TxBuilder: could not resolve UTxO ${input.transactionId()}#${input.index()} referenced by sub-transaction ${subTx.getId()}`,
             );
           }
-          break;
-        case 4: // Pool Retirement
-          if (this.params.poolDeposit) {
-            inputValue = value.merge(
-              inputValue,
-              new Value(BigInt(this.params.poolDeposit)),
-            );
-          }
-          break;
-        case 7: // Registration (Conway+, with explicit deposit on cert)
-          outputValue = value.merge(
-            outputValue,
-            new Value(cert.asRegistrationCert()!.deposit()),
-          );
-          break;
-        case 8: // Unregistration (Conway+, with explicit refund on cert)
-          inputValue = value.merge(
-            inputValue,
-            new Value(cert.asUnregistrationCert()!.deposit()),
-          );
-          break;
-      }
-    }
-
-    for (const proposal of this.body.proposalProcedures()?.values() || []) {
-      outputValue = value.merge(
-        outputValue,
-        new Value(BigInt(proposal.deposit())),
+          return utxo;
+        }),
       );
     }
-
-    // Calculate the net value by merging input, output (negated), and mint values.
-    // Subtract a fixed fee amount (5 ADA) to ensure enough is allocated for transaction fees.
-    const tilt = value.merge(
-      value.merge(inputValue, value.negate(outputValue)),
-      mintValue,
-    );
 
     return tilt;
   }
@@ -1801,19 +1883,44 @@ export class TxBuilder {
       // The minFeeReferenceScripts parameter governs the cost of *reference scripts*, not to be confused with *reference inputs*
       // The cardano-node parses the reference script, even if it's on the inputs, and so that extra parsing cost needs to be paid for
       const utxoScope = [...this.utxoScope.values()];
-      const allInputs = [
+      const seenInputKeys = new Set<string>();
+      const refScripts: Script[] = [];
+
+      const topInputs = [
         ...draft_tx.body().inputs().values(),
         ...(draft_tx.body().referenceInputs()?.values() ?? []),
       ];
+      for (const input of topInputs) {
+        const key = input.toCbor();
+        if (seenInputKeys.has(key)) continue;
+        seenInputKeys.add(key);
+        const scriptRef = utxoScope
+          .find((y) => isEqualInput(y.input(), input))
+          ?.output()
+          .scriptRef();
+        if (scriptRef) {
+          refScripts.push(scriptRef);
+        }
+      }
 
-      const refScripts = allInputs
-        .map((x) =>
-          utxoScope
-            .find((y) => isEqualInput(y.input(), x))!
-            .output()
-            .scriptRef(),
-        )
-        .filter((x) => x !== undefined);
+      for (const subTx of this.subTransactions) {
+        const subBody = subTx.body();
+        const subInputs = [
+          ...subBody.inputs().values(),
+          ...(subBody.referenceInputs()?.values() ?? []),
+        ];
+        for (const input of subInputs) {
+          const key = input.toCbor();
+          if (seenInputKeys.has(key)) continue;
+          seenInputKeys.add(key);
+          const scriptRef = this.lookupSubTransactionUtxo(input)
+            ?.output()
+            .scriptRef();
+          if (scriptRef) {
+            refScripts.push(scriptRef);
+          }
+        }
+      }
 
       if (refScripts.length > 0) {
         refScriptFee += calculateReferenceScriptFee(refScripts, this.params);
@@ -2071,6 +2178,9 @@ export class TxBuilder {
         "TxBuilder complete: required top-level guards belong to sub-transactions",
       );
     }
+    if (this.subTransactions.length > 0) {
+      await this.resolveSubTransactionUtxos();
+    }
     // Ensure a change address has been set before proceeding.
     if (!this.changeAddress) {
       throw new Error(
@@ -2169,11 +2279,15 @@ export class TxBuilder {
         }
       }
       for (const utxo of this.utxos.values()) {
-        let hasInput = false;
-        for (const input of inputs) {
-          if (isEqualInput(input, utxo.input())) {
-            hasInput = true;
-            break;
+        let hasInput = this.subTransactionSpentInputs.has(
+          utxo.input().toCbor(),
+        );
+        if (!hasInput) {
+          for (const input of inputs) {
+            if (isEqualInput(input, utxo.input())) {
+              hasInput = true;
+              break;
+            }
           }
         }
 
@@ -2302,27 +2416,49 @@ export class TxBuilder {
         // Balance the change output with the updated excess value.
 
         this.adjustChangeOutput(surplusAndDeficits);
-      } else if (this.body.inputs().size() === 0) {
-        // A transaction must have at least one input, or it's vulnerable to replay attacks!
-        // For example, someone withdrawing 100 ADA staking rewards might be able to balance the transaction
-        // without providing inputs!
-        // This would allow someone in the future to submit this tx again to withdraw their staking rewards!
-        // So, we must add at least one input, and then do another round of balancing
+      }
+
+      let addedFallbackInput = false;
+      if (this.body.inputs().size() === 0) {
+        // The ledger requires every transaction body to spend at least one input
+        // (InputSetEmptyUTxO). A reward withdrawal or a surplus sub-transaction can
+        // balance the value without triggering coin selection, so ensure at least one
+        // top-level input is included and run another balancing pass.
         if (spareInputs.length === 0) {
           throw new Error(
             "A transaction must have at least one input, but there are no available spare inputs to add.",
           );
         }
         this.addInput(spareInputs[0]!);
+        addedFallbackInput = true;
       }
 
-      // Never settle on a pass that skipped evaluation: its fee is a placeholder,
-      // and collateral has not been prepared yet.
-      if (lastFee === this.fee && (evaluated || this.redeemers.size() === 0)) {
+      // Never settle on a pass that just added a fallback input or skipped evaluation:
+      // its change/fee has not been rebalanced yet, and collateral may not be prepared.
+      if (
+        !addedFallbackInput &&
+        lastFee === this.fee &&
+        this.body.inputs().size() > 0 &&
+        (evaluated || this.redeemers.size() === 0)
+      ) {
         break;
       }
 
       lastFee = BigInt(this.fee);
+    }
+
+    if (this.subTransactions.length > 0) {
+      const signedDraft = new Transaction(
+        this.body,
+        this.buildPlaceholderWitnessSet(),
+        this.auxiliaryData,
+      );
+      const signedSize = signedDraft.toCbor().length / 2;
+      if (signedSize > this.params.maxTxSize) {
+        throw new Error(
+          `TxBuilder complete: the signed transaction is ${signedSize} bytes, over maxTxSize (${this.params.maxTxSize})`,
+        );
+      }
     }
 
     this.trace("Transaction succesfully balanced");
@@ -2343,6 +2479,12 @@ export class TxBuilder {
     );
     this.redeemers = Redeemers.fromCore([]);
     this.auxiliaryData = undefined;
+    this.subTransactions = [];
+    this.subTransactionIds.clear();
+    this.subTransactionUtxos.clear();
+    this.subTransactionSpentInputs.clear();
+    this.batchRequiredGuards.clear();
+    this.explicitRequiredSigners.clear();
     return this.completedTransaction;
   }
 
@@ -3144,18 +3286,8 @@ export class TxBuilder {
    * @returns {TxBuilder} The same transaction builder
    */
   addRequiredSigner(signer: Ed25519KeyHashHex): TxBuilder {
-    // Retrieve existing required signers or initialize a new CBOR set if none exist.
-    const signers: CborSet<
-      Ed25519KeyHashHex,
-      Hash<Ed25519KeyHashHex>
-    > = this.body.requiredSigners() ?? CborSet.fromCore([], Hash.fromCore);
-    this.requiredWitnesses.add(HashAsPubKeyHex(signer));
-    // Convert the signer to a hash and add it to the set of required signers.
-    const values = [...signers.values()];
-    values.push(Hash.fromCore(signer));
-    signers.setValues(values);
-    // Update the transaction body with the new set of required signers.
-    this.body.setRequiredSigners(signers);
+    this.explicitRequiredSigners.add(signer);
+    this.syncTopLevelGuards();
     return this;
   }
 
@@ -3344,9 +3476,265 @@ export class TxBuilder {
     return this;
   }
 
+  /**
+   * Attaches a CIP-0118 sub-transaction to this top-level transaction batch (body key 23).
+   *
+   * Sub-transactions are kept in insertion order and serialized verbatim so existing
+   * signatures remain valid. Their net value imbalance, reference scripts, and
+   * `required_top_level_guards` are accounted for when completing the top-level transaction.
+   *
+   * @param {SubTransaction} subTx - The sub-transaction to include in the batch.
+   * @param {AddSubTransactionOptions} [options] - Optional resolved UTxOs for sub-transaction inputs and reference inputs.
+   * @returns {TxBuilder} The same transaction builder.
+   * @experimental CIP-0118 is not live on mainnet; this API may change.
+   */
+  addSubTransaction(
+    subTx: SubTransaction,
+    options: AddSubTransactionOptions = {},
+  ): TxBuilder {
+    const id = subTx.getId();
+    if (this.subTransactionIds.has(id)) {
+      throw new Error(
+        `TxBuilder addSubTransaction: duplicate sub-transaction id ${id}`,
+      );
+    }
+    const body = subTx.body();
+    if ((subTx.witnessSet().redeemers()?.size() ?? 0) > 0) {
+      throw new Error(
+        "TxBuilder addSubTransaction: sub-transactions with Plutus redeemers are not supported yet",
+      );
+    }
+    if (body.inputs().size() === 0) {
+      throw new Error(
+        "TxBuilder addSubTransaction: sub-transaction must spend at least one input",
+      );
+    }
+
+    const topLevelInputKeys = new Set(
+      [...this.body.inputs().values()].map((input) => input.toCbor()),
+    );
+    const incomingSpentKeys = new Set<string>();
+    for (const input of body.inputs().values()) {
+      const key = input.toCbor();
+      if (
+        incomingSpentKeys.has(key) ||
+        this.subTransactionSpentInputs.has(key) ||
+        topLevelInputKeys.has(key)
+      ) {
+        throw new Error(
+          `TxBuilder addSubTransaction: input ${input.transactionId()}#${input.index()} is already spent in this batch`,
+        );
+      }
+      incomingSpentKeys.add(key);
+    }
+
+    const incomingGuards = this.collectIncomingTopLevelGuards(body);
+
+    for (const utxo of options.utxos ?? []) {
+      this.subTransactionUtxos.set(utxo.input().toCbor(), utxo);
+    }
+
+    this.subTransactions.push(subTx);
+    this.subTransactionIds.add(id);
+    for (const key of incomingSpentKeys) {
+      this.subTransactionSpentInputs.add(key);
+    }
+    for (const [credKey, credential] of incomingGuards) {
+      this.batchRequiredGuards.set(credKey, credential);
+    }
+
+    this.syncSubTransactionsToBody();
+    this.syncTopLevelGuards();
+    return this;
+  }
+
+  /**
+   * Validates and collects `required_top_level_guards` from an incoming sub-transaction body
+   * before mutating builder state.
+   */
+  private collectIncomingTopLevelGuards(
+    body: SubTransactionBody,
+  ): Map<string, Credential> {
+    const incoming = new Map<string, Credential>();
+    const required = body.requiredTopLevelGuards();
+    if (!required || required.size === 0) {
+      return incoming;
+    }
+
+    for (const [credential, datum] of required.entries()) {
+      const core = credential.toCore();
+      if (core.type === CredentialType.KeyHash && datum !== null) {
+        throw new Error(
+          `TxBuilder addSubTransaction: KeyHash top-level guard ${core.hash} cannot carry a datum`,
+        );
+      }
+      if (core.type === CredentialType.ScriptHash && datum !== null) {
+        throw new Error(
+          `TxBuilder addSubTransaction: Plutus script top-level guard ${core.hash} (with datum) is not supported yet`,
+        );
+      }
+      incoming.set(credential.toCbor(), credential);
+    }
+
+    return incoming;
+  }
+
+  /** Writes attached sub-transactions to body key 23 while preserving each sub-tx's original bytes. */
+  private syncSubTransactionsToBody(): void {
+    const set = CborSet.fromCore([], SubTransaction.fromCore);
+    set.setValues(this.subTransactions);
+    this.body.setSubTransactions(set);
+  }
+
+  /**
+   * Synchronizes top-level body key 14 (`requiredSigners` vs credential-form `guards`)
+   * and witness tracking from explicit required signers and sub-transaction guard requirements.
+   */
+  private syncTopLevelGuards(): void {
+    const keyHashes = new Set<Ed25519KeyHashHex>(this.explicitRequiredSigners);
+    const scriptHashes = new Set<Hash28ByteBase16>();
+
+    for (const signer of this.explicitRequiredSigners) {
+      this.requiredWitnesses.add(HashAsPubKeyHex(signer));
+    }
+
+    for (const credential of this.batchRequiredGuards.values()) {
+      const core = credential.toCore();
+      if (core.type === CredentialType.KeyHash) {
+        keyHashes.add(Ed25519KeyHashHex(core.hash));
+        this.requiredWitnesses.add(HashAsPubKeyHex(core.hash));
+      } else {
+        scriptHashes.add(core.hash);
+        this.requiredNativeScripts.add(core.hash);
+      }
+    }
+
+    if (scriptHashes.size === 0) {
+      if (keyHashes.size > 0) {
+        this.body.setRequiredSigners(
+          CborSet.fromCore([...keyHashes], Hash.fromCore),
+        );
+      }
+      return;
+    }
+
+    const credentials: CredentialCore[] = [
+      ...[...keyHashes].map((hash) => ({
+        type: CredentialType.KeyHash,
+        hash: Hash28ByteBase16(hash),
+      })),
+      ...[...scriptHashes].map((hash) => ({
+        type: CredentialType.ScriptHash,
+        hash,
+      })),
+    ];
+    this.body.setGuards(Serialization.Guards.fromCredentials(credentials));
+  }
+
+  /** Resolves a single pre-batch input referenced by a sub-transaction from local sources. */
+  private lookupSubTransactionUtxo(
+    input: TransactionInput,
+  ): TransactionUnspentOutput | undefined {
+    const direct = this.subTransactionUtxos.get(input.toCbor());
+    if (direct) return direct;
+
+    for (const utxo of this.utxoScope.values()) {
+      if (isEqualInput(utxo.input(), input)) return utxo;
+    }
+    for (const utxo of this.utxos.values()) {
+      if (isEqualInput(utxo.input(), input)) return utxo;
+    }
+    return undefined;
+  }
+
+  /**
+   * Validates that no input, reference input, or collateral input in the batch references an
+   * output created by a sub-transaction in the same batch (Dijkstra requires all batch inputs
+   * to exist in the pre-batch UTxO set), then resolves any missing external sub-transaction UTxOs
+   * and caches them into `subTransactionUtxos` for O(1) lookup and evaluation.
+   */
+  private async resolveSubTransactionUtxos(): Promise<void> {
+    const topLevelInputs: TransactionInput[] = [
+      ...this.body.inputs().values(),
+      ...(this.body.referenceInputs()?.values() ?? []),
+      ...(this.body.collateral()?.values() ?? []),
+      ...[...this.collateralUtxos.values()].map((utxo) => utxo.input()),
+    ];
+    for (const input of topLevelInputs) {
+      if (this.subTransactionIds.has(input.transactionId())) {
+        throw new Error(
+          `TxBuilder complete: top-level transaction cannot spend or reference output ${input.transactionId()}#${input.index()} created by a sub-transaction in the same batch`,
+        );
+      }
+    }
+
+    const collectMissing = (): Array<{
+      input: TransactionInput;
+      subTxId: TransactionId;
+    }> => {
+      const missing: Array<{
+        input: TransactionInput;
+        subTxId: TransactionId;
+      }> = [];
+      const seenMissing = new Set<string>();
+
+      for (const subTx of this.subTransactions) {
+        const subTxId = subTx.getId();
+        const body = subTx.body();
+        const needed = [
+          ...body.inputs().values(),
+          ...(body.referenceInputs()?.values() ?? []),
+        ];
+        for (const input of needed) {
+          if (this.subTransactionIds.has(input.transactionId())) {
+            throw new Error(
+              `TxBuilder complete: sub-transaction ${subTxId} cannot spend or reference output ${input.transactionId()}#${input.index()} created by a sub-transaction in the same batch`,
+            );
+          }
+          const key = input.toCbor();
+          const resolved = this.lookupSubTransactionUtxo(input);
+          if (resolved) {
+            // Cache external UTxOs (e.g. from this.utxos / this.utxoScope) so evaluate()
+            // and subsequent lookups see them in O(1).
+            if (!this.subTransactionUtxos.has(key)) {
+              this.subTransactionUtxos.set(key, resolved);
+            }
+            continue;
+          }
+          if (!seenMissing.has(key)) {
+            seenMissing.add(key);
+            missing.push({ input, subTxId });
+          }
+        }
+      }
+      return missing;
+    };
+
+    let missing = collectMissing();
+    if (missing.length > 0 && this.utxoResolver) {
+      const resolved = await this.utxoResolver(missing.map((m) => m.input));
+      for (const utxo of resolved) {
+        this.subTransactionUtxos.set(utxo.input().toCbor(), utxo);
+      }
+      missing = collectMissing();
+    }
+
+    if (missing.length > 0) {
+      const first = missing[0]!;
+      throw new Error(
+        `TxBuilder complete: could not resolve UTxO ${first.input.transactionId()}#${first.input.index()} referenced by sub-transaction ${first.subTxId}. Pass it in addSubTransaction(subTx, { utxos }) or configure useUtxoResolver().`,
+      );
+    }
+  }
+
   /** Runs the pre-complete hooks and checks the builder can become a sub-transaction. */
   private async prepareSubTransaction(): Promise<void> {
     await this.runPreCompleteHooks();
+    if (this.subTransactions.length > 0) {
+      throw new Error(
+        "TxBuilder: a sub-transaction cannot contain nested sub-transactions",
+      );
+    }
     if (!this.changeAddress) {
       throw new Error(
         "Cannot complete sub-transaction without setting change address",

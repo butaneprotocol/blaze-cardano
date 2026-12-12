@@ -71,3 +71,12 @@ export interface RedeemerContext {
  * transaction context so it can reference sorted indices, fee, etc.
  */
 export type DeferredRedeemer = (context: RedeemerContext) => PlutusData;
+
+/**
+ * Resolves transaction inputs to their corresponding unspent outputs.
+ *
+ * @experimental CIP-0118 is not live on mainnet; this API may change.
+ */
+export type UtxoResolver = (
+  inputs: TransactionInput[],
+) => Promise<TransactionUnspentOutput[]>;
