@@ -188,8 +188,8 @@ export interface LockScriptAssetsOptions {
 export interface AddSubTransactionOptions {
   /**
    * Resolved UTxOs for inputs and reference inputs referenced by this sub-transaction.
-   * Any input already in scope, produced by an earlier sub-transaction in the batch,
-   * or resolvable via {@link TxBuilder.useUtxoResolver} does not need to be passed here.
+   * Any input already in scope or resolvable via {@link TxBuilder.useUtxoResolver}
+   * does not need to be passed here.
    */
   utxos?: TransactionUnspentOutput[];
 }
@@ -3865,7 +3865,7 @@ export class TxBuilder {
     const signedSize =
       this.draftSubTransaction(this.buildPlaceholderWitnessSet()).toCbor()
         .length / 2;
-    if (signedSize > this.params.maxTxSize) {
+    if (this.params.maxTxSize > 0 && signedSize > this.params.maxTxSize) {
       throw new Error(
         `TxBuilder: the signed sub-transaction is ${signedSize} bytes, over maxTxSize (${this.params.maxTxSize})`,
       );
