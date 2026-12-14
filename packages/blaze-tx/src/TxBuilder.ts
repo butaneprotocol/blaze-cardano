@@ -61,7 +61,6 @@ import {
   VkeyWitness,
   Costmdls,
   CostModel,
-  Hash,
   HashAsPubKeyHex,
   PolicyIdToHash,
   getPaymentAddress,
@@ -2447,7 +2446,7 @@ export class TxBuilder {
       lastFee = BigInt(this.fee);
     }
 
-    if (this.subTransactions.length > 0) {
+    if (this.params.maxTxSize > 0) {
       const signedDraft = new Transaction(
         this.body,
         this.buildPlaceholderWitnessSet(),
@@ -3589,6 +3588,10 @@ export class TxBuilder {
   /**
    * Synchronizes top-level body key 14 (`requiredSigners` vs credential-form `guards`)
    * and witness tracking from explicit required signers and sub-transaction guard requirements.
+   *
+   * Uses `body.setGuards(...)` in both branches so body key 14 is replaced in place
+   * (`Guards.fromKeyHashes` encodes as legacy `requiredSigners`; `Guards.fromCredentials`
+   * encodes as credential-form `guards` and clears `requiredSigners`).
    */
   private syncTopLevelGuards(): void {
     const keyHashes = new Set<Ed25519KeyHashHex>(this.explicitRequiredSigners);
@@ -3611,9 +3614,7 @@ export class TxBuilder {
 
     if (scriptHashes.size === 0) {
       if (keyHashes.size > 0) {
-        this.body.setRequiredSigners(
-          CborSet.fromCore([...keyHashes], Hash.fromCore),
-        );
+        this.body.setGuards(Serialization.Guards.fromKeyHashes([...keyHashes]));
       }
       return;
     }
