@@ -364,6 +364,18 @@ export const GovernanceActionKind: typeof C.Serialization.GovernanceActionKind;
 // @public (undocumented)
 export type GovernanceActionKind = C.Serialization.GovernanceActionKind;
 
+// @public (undocumented)
+export const Guards: typeof C.Serialization.Guards;
+
+// @public (undocumented)
+export type Guards = C.Serialization.Guards;
+
+// @public (undocumented)
+export const GuardsKind: typeof C.Serialization.GuardsKind;
+
+// @public (undocumented)
+export type GuardsKind = C.Serialization.GuardsKind;
+
 // @public
 export const hardCodedProtocolParams: ProtocolParameters;
 
@@ -502,6 +514,7 @@ declare namespace NativeScripts {
         justAddress,
         before,
         after,
+        requireGuard,
         address
     }
 }
@@ -695,6 +708,15 @@ export const RegisterDelegateRepresentative: typeof C.Serialization.RegisterDele
 
 // @public (undocumented)
 export type RegisterDelegateRepresentative = C.Serialization.RegisterDelegateRepresentative;
+
+// @public (undocumented)
+export const RequireGuard: typeof C.Serialization.RequireGuard;
+
+// @public (undocumented)
+export type RequireGuard = C.Serialization.RequireGuard;
+
+// @public (undocumented)
+function requireGuard(credential: Credential): NativeScript;
 
 // @public (undocumented)
 export const RewardAccount: {

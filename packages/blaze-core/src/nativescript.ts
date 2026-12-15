@@ -1,6 +1,8 @@
 import {
   type Address,
+  type Credential,
   NativeScript,
+  RequireGuard,
   ScriptAll,
   ScriptPubkey,
   CredentialType,
@@ -62,6 +64,10 @@ export function before(slot: Slot): NativeScript {
 
 export function after(slot: Slot): NativeScript {
   return NativeScript.newTimelockStart(new TimelockStart(slot));
+}
+
+export function requireGuard(credential: Credential): NativeScript {
+  return NativeScript.newRequireGuard(new RequireGuard(credential));
 }
 
 export function address(ns: NativeScript, networkId: NetworkId): Address {

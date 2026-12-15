@@ -35,6 +35,12 @@ export type SubTransaction = C.Serialization.SubTransaction;
 export const SubTransactionBody = C.Serialization.SubTransactionBody;
 export type SubTransactionBody = C.Serialization.SubTransactionBody;
 
+export const Guards = C.Serialization.Guards;
+export type Guards = C.Serialization.Guards;
+
+export const GuardsKind = C.Serialization.GuardsKind;
+export type GuardsKind = C.Serialization.GuardsKind;
+
 export const TransactionUnspentOutput =
   C.Serialization.TransactionUnspentOutput;
 export type TransactionUnspentOutput = C.Serialization.TransactionUnspentOutput;
@@ -319,6 +325,9 @@ export type TimelockStart = C.Serialization.TimelockStart;
 
 export const TimelockExpiry = C.Serialization.TimelockExpiry;
 export type TimelockExpiry = C.Serialization.TimelockExpiry;
+
+export const RequireGuard = C.Serialization.RequireGuard;
+export type RequireGuard = C.Serialization.RequireGuard;
 
 export const PlutusV1Script = C.Serialization.PlutusV1Script;
 export type PlutusV1Script = C.Serialization.PlutusV1Script;
