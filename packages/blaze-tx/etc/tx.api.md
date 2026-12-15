@@ -13,7 +13,7 @@ import { AuxiliaryData } from '@blaze-cardano/core';
 import type { Costmdls } from '@blaze-cardano/core';
 import { Credential } from '@blaze-cardano/core';
 import type { Datum } from '@blaze-cardano/core';
-import type { Ed25519KeyHashHex } from '@blaze-cardano/core';
+import { Ed25519KeyHashHex } from '@blaze-cardano/core';
 import { Ed25519PublicKeyHex } from '@blaze-cardano/core';
 import { Ed25519SignatureHex } from '@blaze-cardano/core';
 import type { EpochNo } from '@blaze-cardano/core';
@@ -35,6 +35,7 @@ import type { RewardAccount } from '@blaze-cardano/core';
 import { Script } from '@blaze-cardano/core';
 import type { ScriptHash } from '@blaze-cardano/core';
 import type { Slot } from '@blaze-cardano/core';
+import { SubTransaction } from '@blaze-cardano/core';
 import { Transaction } from '@blaze-cardano/core';
 import { TransactionInput } from '@blaze-cardano/core';
 import { TransactionOutput } from '@blaze-cardano/core';
@@ -45,6 +46,11 @@ import type { Vote } from '@blaze-cardano/core';
 import { Voter } from '@blaze-cardano/core';
 import { VotingProcedure } from '@blaze-cardano/core';
 import { VotingProcedures } from '@blaze-cardano/core';
+
+// @public
+export interface AddSubTransactionOptions {
+    utxos?: TransactionUnspentOutput[];
+}
 
 // @public
 export interface AddVoteOptions {
@@ -227,7 +233,9 @@ export class TxBuilder {
     addRegisterPool(poolParameters: PoolParameters): TxBuilder;
     addRegisterStake(credential: Credential, redeemer?: PlutusData): this;
     addRequiredSigner(signer: Ed25519KeyHashHex): TxBuilder;
+    addRequiredTopLevelGuard(credential: Credential, data?: PlutusData): TxBuilder;
     addRetirePool(poolId: PoolId, epoch: EpochNo): TxBuilder;
+    addSubTransaction(subTx: SubTransaction, options?: AddSubTransactionOptions): TxBuilder;
     addUnregisterDRep(drep: Credential, refund: bigint, redeemer?: PlutusData): TxBuilder;
     addUnspentOutputs(utxos: TransactionUnspentOutput[]): TxBuilder;
     addUpdateDRep(drep: Credential, anchor?: Anchor, redeemer?: PlutusData): TxBuilder;
@@ -240,9 +248,15 @@ export class TxBuilder {
     burnAssets(policy: PolicyId, assets: Map<AssetName, bigint>, redeemer?: PlutusData): TxBuilder;
     protected calculateFees(): void;
     complete(params?: UseCoinSelectionArgs): Promise<Transaction>;
+    completeSubTransaction(imbalance?: Value_2): Promise<SubTransaction>;
     delegate(poolId: PoolId, redeemer?: PlutusData): this;
     deployScript(script: Script, address?: Address): TxBuilder;
     enableTracing(enabled: boolean): TxBuilder;
+    estimateSubTransaction(surplus?: Value_2): Promise<{
+        deficit: Value_2;
+        fee: bigint;
+        signedSize: number;
+    }>;
     protected getScriptData(tw: TransactionWitnessSet): IScriptData | undefined;
     lockAssets(address: Address, value: Value_2, datum: Datum, scriptReference?: Script): TxBuilder;
     lockLovelace(address: Address, lovelace: bigint, datum: Datum, scriptReference?: Script): TxBuilder;
@@ -273,6 +287,7 @@ export class TxBuilder {
     useCoinSelector(selector: (inputs: TransactionUnspentOutput[], dearth: Value_2) => SelectionResult): TxBuilder;
     useEvaluator(evaluator: Evaluator, override?: boolean): TxBuilder;
     useScriptSubstitutions(subs: Map<ScriptHash, Script>): TxBuilder;
+    useUtxoResolver(resolver: UtxoResolver, override?: boolean): TxBuilder;
 }
 
 // @public
@@ -302,6 +317,9 @@ export interface UseCoinSelectionArgs {
     // (undocumented)
     useCoinSelection: boolean;
 }
+
+// @public
+export type UtxoResolver = (inputs: TransactionInput[]) => Promise<TransactionUnspentOutput[]>;
 
 declare namespace Value {
     export {

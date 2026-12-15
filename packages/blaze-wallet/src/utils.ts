@@ -5,7 +5,11 @@ import {
   HexBlob,
   CredentialType,
 } from "@blaze-cardano/core";
-import type { SubTransaction } from "@blaze-cardano/core";
+import type {
+  Serialization,
+  SubTransaction,
+  Transaction,
+} from "@blaze-cardano/core";
 import { type CIP30DataSignature } from "./types";
 
 // This code was ported from lucid
@@ -69,9 +73,9 @@ export async function signData(
   };
 }
 
-/** The key hashes a sub-transaction's guards name, whether given as key hashes or as credentials. */
-export function guardKeyHashes(subTx: SubTransaction): string[] {
-  const guards = subTx.body().guards();
+function extractGuardKeyHashes(
+  guards: Serialization.Guards | undefined,
+): string[] {
   return (
     guards?.keyHashes() ??
     guards
@@ -80,4 +84,27 @@ export function guardKeyHashes(subTx: SubTransaction): string[] {
       .map((credential) => credential.hash) ??
     []
   );
+}
+
+/** The key hashes a sub-transaction's guards name, whether given as key hashes or as credentials. */
+export function guardKeyHashes(subTx: SubTransaction): string[] {
+  return extractGuardKeyHashes(subTx.body().guards());
+}
+
+/**
+ * The key hashes a top-level transaction's body key 14 names, whether stored as legacy
+ * `requiredSigners` or as credential-form `guards`.
+ */
+export function transactionGuardKeyHashes(tx: Transaction): string[] {
+  const body = tx.body();
+  const requiredSigners =
+    body
+      .requiredSigners()
+      ?.values()
+      .map((rs) => rs.value()) ?? [];
+  if (requiredSigners.length > 0) {
+    return requiredSigners;
+  }
+  // Optional chaining tolerates minimal test doubles that only stub `requiredSigners()`.
+  return extractGuardKeyHashes(body.guards?.());
 }

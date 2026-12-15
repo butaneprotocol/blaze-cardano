@@ -150,7 +150,13 @@ describe("Transaction Building", () => {
           ),
         ),
       ];
-      const tx = await new TxBuilder(hardCodedProtocolParams)
+      // This synthetic bundle produces a ~41 KB transaction to stress multi-output
+      // change splitting across many maxValueSize chunks, so raise maxTxSize above
+      // the 16 KB mainnet limit.
+      const tx = await new TxBuilder({
+        ...hardCodedProtocolParams,
+        maxTxSize: 65_536,
+      })
         .addUnspentOutputs(utxos)
         .setNetworkId(NetworkId.Testnet)
         .setChangeAddress(testAddress)
@@ -958,5 +964,39 @@ describe("Transaction Building", () => {
 
     const txComplete = await tx.complete();
     expect(txComplete.body().collateral()?.values()[0]).toEqual(collateral);
+  });
+
+  it("should reject a normal transaction that exceeds maxTxSize", async () => {
+    const testAddress = Address.fromBech32(
+      "addr1q86ylp637q7hv7a9r387nz8d9zdhem2v06pjyg75fvcmen3rg8t4q3f80r56p93xqzhcup0w7e5heq7lnayjzqau3dfs7yrls5",
+    );
+    const utxo = new TransactionUnspentOutput(
+      new TransactionInput(TransactionId("0".repeat(64)), 0n),
+      new TransactionOutput(testAddress, value.makeValue(50_000_000n)),
+    );
+
+    const oversizedTx = new TxBuilder({
+      ...hardCodedProtocolParams,
+      maxTxSize: 200,
+    })
+      .setNetworkId(NetworkId.Testnet)
+      .setChangeAddress(testAddress)
+      .addUnspentOutputs([utxo])
+      .payLovelace(testAddress, 5_000_000n);
+
+    await expect(oversizedTx.complete()).rejects.toThrow(/maxTxSize/);
+
+    // A zero maxTxSize (e.g. unset provider fallback) should not reject
+    const zeroLimitTx = await new TxBuilder({
+      ...hardCodedProtocolParams,
+      maxTxSize: 0,
+    })
+      .setNetworkId(NetworkId.Testnet)
+      .setChangeAddress(testAddress)
+      .addUnspentOutputs([utxo])
+      .payLovelace(testAddress, 5_000_000n)
+      .complete();
+
+    expect(zeroLimitTx.body().outputs().length).toBeGreaterThan(0);
   });
 });

@@ -23,7 +23,7 @@ import {
 import type { Provider } from "@blaze-cardano/query";
 import type { Wallet, CIP30DataSignature } from "./types";
 import * as value from "@blaze-cardano/tx/value";
-import { guardKeyHashes, signData } from "./utils";
+import { guardKeyHashes, signData, transactionGuardKeyHashes } from "./utils";
 
 /**
  * Wallet class that interacts with the HotWallet.
@@ -231,7 +231,7 @@ export class HotWallet implements Wallet {
   ): Promise<TransactionWitnessSet> {
     return this.witness(
       tx.getId(),
-      (tx.body().requiredSigners()?.values() ?? []).map((rs) => rs.value()),
+      transactionGuardKeyHashes(tx),
       partialSign,
       signWithStakeKey,
     );

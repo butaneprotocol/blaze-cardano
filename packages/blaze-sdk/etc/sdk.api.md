@@ -43,6 +43,11 @@ const AddressType: typeof C.Cardano.AddressType;
 type AddressType = C.Cardano.AddressType;
 
 // @public
+export interface AddSubTransactionOptions {
+    utxos?: TransactionUnspentOutput[];
+}
+
+// @public
 export interface AddVoteOptions {
     actionId: GovernanceActionId;
     anchor?: Anchor;
@@ -1740,6 +1745,7 @@ export class TxBuilder {
     addRequiredSigner(signer: Ed25519KeyHashHex): TxBuilder;
     addRequiredTopLevelGuard(credential: Credential, data?: PlutusData): TxBuilder;
     addRetirePool(poolId: PoolId, epoch: EpochNo): TxBuilder;
+    addSubTransaction(subTx: SubTransaction, options?: AddSubTransactionOptions): TxBuilder;
     addUnregisterDRep(drep: Credential, refund: bigint, redeemer?: PlutusData): TxBuilder;
     addUnspentOutputs(utxos: TransactionUnspentOutput[]): TxBuilder;
     addUpdateDRep(drep: Credential, anchor?: Anchor, redeemer?: PlutusData): TxBuilder;
@@ -1791,6 +1797,7 @@ export class TxBuilder {
     useCoinSelector(selector: (inputs: TransactionUnspentOutput[], dearth: Value_2) => SelectionResult): TxBuilder;
     useEvaluator(evaluator: Evaluator, override?: boolean): TxBuilder;
     useScriptSubstitutions(subs: Map<ScriptHash, Script>): TxBuilder;
+    useUtxoResolver(resolver: UtxoResolver, override?: boolean): TxBuilder;
 }
 
 // @public
@@ -1876,6 +1883,9 @@ export interface UseCoinSelectionArgs {
     // (undocumented)
     useCoinSelection: boolean;
 }
+
+// @public
+export type UtxoResolver = (inputs: TransactionInput[]) => Promise<TransactionUnspentOutput[]>;
 
 // @public (undocumented)
 class UTxOSelectionError extends Error {

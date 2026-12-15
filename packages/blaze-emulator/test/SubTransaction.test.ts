@@ -68,3 +68,59 @@ describe("Sub-transactions through Blaze", () => {
     );
   });
 });
+
+describe("Top-level CIP-0118 batching through Blaze", () => {
+  test("assembles and signs a top-level batch via Blaze, auto-resolving sub-transaction inputs from the provider", async () => {
+    const alice = await generateAccount();
+    const recipient = await generateAccount();
+    const batcher = await generateAccount();
+    const emulator = new Emulator([
+      ...generateGenesisOutputs(alice.address),
+      ...generateGenesisOutputs(batcher.address),
+    ]);
+    const batchProvider = new EmulatorProvider(emulator);
+    const aliceBlaze = await Blaze.from(
+      batchProvider,
+      await HotWallet.fromMasterkey(alice.masterkeyHex, batchProvider),
+    );
+    const batcherBlaze = await Blaze.from(
+      batchProvider,
+      await HotWallet.fromMasterkey(batcher.masterkeyHex, batchProvider),
+    );
+
+    // Alice builds and signs a sub-transaction leaving a 2 ADA tip for the batcher
+    const subTx = await aliceBlaze
+      .newTransaction()
+      .payAssets(recipient.address, makeValue(5_000_000n))
+      .completeSubTransaction(makeValue(2_000_000n));
+    const signedSubTx = await aliceBlaze.signSubTransaction(subTx);
+
+    // Batcher attaches signedSubTx without manually passing Alice's UTxOs
+    const completedBatch = await batcherBlaze
+      .newTransaction()
+      .addSubTransaction(signedSubTx)
+      .complete();
+    const signedBatch = await batcherBlaze.signTransaction(completedBatch);
+
+    const embedded = signedBatch.body().subTransactions()?.values() ?? [];
+    expect(embedded).toHaveLength(1);
+    expect(embedded[0]!.getId()).toBe(signedSubTx.getId());
+    expect(embedded[0]!.toCbor()).toBe(signedSubTx.toCbor());
+
+    // Batcher signature verifies against top-level tx id; Alice's signature still verifies against sub-tx id
+    const [topVkey, topSig] = signedBatch.witnessSet().vkeys()!.toCore()[0]!;
+    expect(
+      Ed25519PublicKey.fromHex(topVkey).verify(
+        Ed25519Signature.fromHex(topSig),
+        HexBlob(signedBatch.getId()),
+      ),
+    ).toBe(true);
+    const [subVkey, subSig] = embedded[0]!.witnessSet().vkeys()!.toCore()[0]!;
+    expect(
+      Ed25519PublicKey.fromHex(subVkey).verify(
+        Ed25519Signature.fromHex(subSig),
+        HexBlob(embedded[0]!.getId()),
+      ),
+    ).toBe(true);
+  });
+});
