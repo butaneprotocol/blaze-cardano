@@ -1,4 +1,5 @@
 import type {
+  CredentialCore,
   Hash32ByteBase16,
   HexBlob,
   TransactionUnspentOutput,
@@ -55,13 +56,16 @@ export interface RedeemerContext {
   sortedMints: Array<{ policyId: string; assets: Map<string, bigint> }>;
   /** Withdrawals in canonical sorted order */
   sortedWithdrawals: Array<{ rewardAccount: RewardAccount; amount: bigint }>;
+  /** Transaction guards in wire OSet order (matching body key 14) */
+  guards: CredentialCore[];
   /** Current fee estimate */
   fee: bigint;
   /**
-   * Sorted position of THIS redeemer's subject:
+   * Position of THIS redeemer's subject:
    * - For Spend: index in sortedSpendInputs
    * - For Mint: index in sortedMints
    * - For Reward: index in sortedWithdrawals
+   * - For Guarding: 0-based index in guards (wire OSet order)
    */
   ownIndex: number;
 }

@@ -12,6 +12,7 @@ import type { AssetName } from '@blaze-cardano/core';
 import { AuxiliaryData } from '@blaze-cardano/core';
 import type { Costmdls } from '@blaze-cardano/core';
 import { Credential } from '@blaze-cardano/core';
+import type { CredentialCore } from '@blaze-cardano/core';
 import type { Datum } from '@blaze-cardano/core';
 import { Ed25519KeyHashHex } from '@blaze-cardano/core';
 import { Ed25519PublicKeyHex } from '@blaze-cardano/core';
@@ -174,6 +175,7 @@ function positives(v: Value_2): Value_2;
 // @public
 export interface RedeemerContext {
     fee: bigint;
+    guards: CredentialCore[];
     ownIndex: number;
     sortedMints: Array<{
         policyId: string;
@@ -216,6 +218,7 @@ export class TxBuilder {
     addAdditionalSigners(amount: number): TxBuilder;
     addDelegation(delegator: Credential, poolId: PoolId, redeemer?: PlutusData): TxBuilder;
     addDeregisterStake(credential: Credential, redeemer?: PlutusData, deposit?: bigint): TxBuilder;
+    addGuard(credential: Credential, redeemer?: PlutusData | DeferredRedeemer): TxBuilder;
     addInput<T extends TypedScript<PlutusData, PlutusData> = TypedScript<PlutusData, PlutusData>>(utxo: TransactionUnspentOutput, redeemer?: TypedScriptRedeemer<T> | DeferredRedeemer, unhashDatum?: TypedScriptDatum<T>): TxBuilder;
     addMint(policy: PolicyId, assets: Map<AssetName, bigint>, redeemer?: PlutusData | DeferredRedeemer): this;
     addOutput(output: TransactionOutput): TxBuilder;

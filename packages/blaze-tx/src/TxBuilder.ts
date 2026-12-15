@@ -38,6 +38,7 @@ import {
   Transaction,
   SubTransaction,
   SubTransactionBody,
+  Guards,
   UTxOSelectionError,
   Value,
   TransactionOutput,
@@ -297,8 +298,12 @@ export class TxBuilder {
   private subTransactionUtxos: Map<string, TransactionUnspentOutput> =
     new Map();
   private subTransactionSpentInputs: Set<string> = new Set();
-  private batchRequiredGuards: Map<string, Credential> = new Map();
-  private explicitRequiredSigners: Set<Ed25519KeyHashHex> = new Set();
+  private guardKeyHashes: Set<Ed25519KeyHashHex> = new Set();
+  private guardScripts: Map<
+    Hash28ByteBase16,
+    { kind: "native" | "plutus"; hasRedeemer: boolean }
+  > = new Map();
+  private syncedGuardCredentials: CredentialCore[] = [];
 
   /**
    * Constructs a new instance of the TxBuilder class.
@@ -1198,10 +1203,25 @@ export class TxBuilder {
       }
     }
 
+    // Build ordered guards list (matching body key 14 wire OSet order,
+    // including legacy KeyHashes form when no script guards are present).
+    const guards: CredentialCore[] =
+      this.body.guards()?.credentials() ??
+      this.body
+        .requiredSigners()
+        ?.values()
+        .map((h) => ({
+          type: CredentialType.KeyHash,
+          hash: Hash28ByteBase16(h.value()),
+        })) ??
+      [];
+
     const fee = this.fee;
 
     // Resolve each deferred redeemer by mapping tag+index → identity → function
-    for (const redeemer of this.redeemers.values()) {
+    const redeemers = [...this.redeemers.values()];
+    let updated = false;
+    for (const redeemer of redeemers) {
       const idx = Number(redeemer.index());
       let identity: string | undefined;
 
@@ -1227,6 +1247,13 @@ export class TxBuilder {
           }
           break;
         }
+        case RedeemerTag.Guarding: {
+          const guard = guards[idx];
+          if (guard && guard.type === CredentialType.ScriptHash) {
+            identity = `guard:${guard.hash}`;
+          }
+          break;
+        }
       }
 
       if (identity) {
@@ -1236,12 +1263,17 @@ export class TxBuilder {
             sortedSpendInputs,
             sortedMints,
             sortedWithdrawals,
+            guards,
             fee,
             ownIndex: idx,
           };
           redeemer.setData(deferredFn(context));
+          updated = true;
         }
       }
+    }
+    if (updated) {
+      this.redeemers.setValues(redeemers);
     }
   }
 
@@ -1295,9 +1327,15 @@ export class TxBuilder {
         }
       }
       // Mark the script language versions used in the transaction
-      // Skip language checking for native scripts
+      // Skip language checking for native scripts (reject native scripts mistakenly used as Plutus guards)
       const script = scriptLookup[requiredScriptHash];
-      if (script?.asNative() == undefined) {
+      if (script?.asNative() !== undefined) {
+        if (this.guardScripts.get(requiredScriptHash)?.kind === "plutus") {
+          throw new Error(
+            `complete: Guard script ${requiredScriptHash} is a native script and cannot take a redeemer`,
+          );
+        }
+      } else {
         const lang = script?.language();
         if (lang == 1) {
           this.usedLanguages[PlutusLanguageVersion.V1] = true;
@@ -1314,21 +1352,23 @@ export class TxBuilder {
     }
     // do native script check too
     for (const requiredScriptHash of this.requiredNativeScripts) {
-      if (!this.scriptSeen.has(requiredScriptHash)) {
-        const script = scriptLookup[requiredScriptHash];
-        if (!script) {
+      const script = scriptLookup[requiredScriptHash];
+      if (!script) {
+        if (!this.scriptSeen.has(requiredScriptHash)) {
           throw new Error(
             `complete: Could not resolve script hash ${requiredScriptHash}`,
           );
-        } else {
-          if (script.asNative() != undefined) {
-            sn.push(script.asNative()!);
-          } else {
-            throw new Error(
-              `complete: Could not resolve script hash: ${script.hash()} (was not native script). Did you forget to add a redeemer, attach a reference input, or call provideScript?`,
-            );
-          }
         }
+        continue;
+      }
+      const native = script.asNative();
+      if (!native) {
+        throw new Error(
+          `complete: Could not resolve script hash: ${script.hash()} (was not native script). Did you forget to add a redeemer, attach a reference input, or call provideScript?`,
+        );
+      }
+      if (!this.scriptSeen.has(requiredScriptHash)) {
+        sn.push(native);
       }
     }
     // Add scripts to the transaction witness set
@@ -2177,6 +2217,13 @@ export class TxBuilder {
         "TxBuilder complete: required top-level guards belong to sub-transactions",
       );
     }
+    for (const [hash, info] of this.guardScripts) {
+      if (info.kind === "plutus" && !info.hasRedeemer) {
+        throw new Error(
+          `TxBuilder complete: Plutus top-level guard ${hash} required by a sub-transaction is missing a redeemer. Call addGuard(credential, redeemer) on the top-level transaction.`,
+        );
+      }
+    }
     if (this.subTransactions.length > 0) {
       await this.resolveSubTransactionUtxos();
     }
@@ -2482,8 +2529,9 @@ export class TxBuilder {
     this.subTransactionIds.clear();
     this.subTransactionUtxos.clear();
     this.subTransactionSpentInputs.clear();
-    this.batchRequiredGuards.clear();
-    this.explicitRequiredSigners.clear();
+    this.guardKeyHashes.clear();
+    this.guardScripts.clear();
+    this.syncedGuardCredentials = [];
     return this.completedTransaction;
   }
 
@@ -3285,8 +3333,101 @@ export class TxBuilder {
    * @returns {TxBuilder} The same transaction builder
    */
   addRequiredSigner(signer: Ed25519KeyHashHex): TxBuilder {
-    this.explicitRequiredSigners.add(signer);
+    const normalized = Ed25519KeyHashHex(signer.toLowerCase());
+    this.guardKeyHashes.add(normalized);
+    this.requiredWitnesses.add(HashAsPubKeyHex(normalized));
     this.syncTopLevelGuards();
+    return this;
+  }
+
+  /**
+   * Adds a Dijkstra-era guard credential (body key 14, CIP-0112) to the transaction.
+   *
+   * - A `KeyHash` guard requires the corresponding key signature and cannot take a redeemer.
+   *   When a transaction has only key-hash guards, body key 14 stays in compact legacy
+   *   `required_signers` form and auto-upgrades to credential form once any script guard is present.
+   * - A `ScriptHash` guard without a redeemer is validated as a Native script guard.
+   * - A `ScriptHash` guard with a redeemer (static or deferred) is validated as a Plutus
+   *   script guard with `RedeemerTag.Guarding` (6), indexed by its 0-based position in
+   *   the body's `guards` ordered set. `KeyHash` guards are emitted before `ScriptHash`
+   *   guards regardless of call order, and guarding redeemer indices are kept in sync.
+   *
+   * @param {Credential} credential - The guard credential (`KeyHash` or `ScriptHash`).
+   * @param {PlutusData | DeferredRedeemer} [redeemer] - Optional redeemer for a Plutus script guard.
+   * @returns {TxBuilder} The same transaction builder.
+   */
+  addGuard(
+    credential: Credential,
+    redeemer?: PlutusData | DeferredRedeemer,
+  ): TxBuilder {
+    const core = credential.toCore();
+    if (core.type === CredentialType.KeyHash) {
+      if (redeemer !== undefined) {
+        throw new Error(
+          `TxBuilder addGuard: KeyHash guard ${core.hash} cannot take a redeemer`,
+        );
+      }
+      return this.addRequiredSigner(Ed25519KeyHashHex(core.hash));
+    }
+
+    const hash = Hash28ByteBase16(core.hash.toLowerCase());
+    const existing = this.guardScripts.get(hash);
+
+    if (redeemer === undefined) {
+      if (this.requiredPlutusScripts.has(hash)) {
+        throw new Error(
+          `TxBuilder addGuard: ScriptHash guard ${hash} is a Plutus script and requires a redeemer`,
+        );
+      }
+      this.guardScripts.set(hash, { kind: "native", hasRedeemer: false });
+      this.requiredNativeScripts.add(hash);
+      this.syncTopLevelGuards();
+      return this;
+    }
+
+    if (this.requiredNativeScripts.has(hash)) {
+      throw new Error(
+        `TxBuilder addGuard: ScriptHash guard ${hash} is already registered as a native script and cannot take a redeemer`,
+      );
+    }
+    if (existing?.hasRedeemer) {
+      throw new Error(
+        `TxBuilder addGuard: duplicate Plutus guard for script hash ${hash}`,
+      );
+    }
+
+    this.guardScripts.set(hash, { kind: "plutus", hasRedeemer: true });
+    this.requiredPlutusScripts.add(hash);
+
+    // Sync body key 14 and re-index any pre-existing Guarding redeemers before
+    // appending the new Guarding redeemer at its updated OSet index.
+    this.syncTopLevelGuards();
+
+    const guardIdx = this.syncedGuardCredentials.findIndex(
+      (c) => c.type === CredentialType.ScriptHash && c.hash === hash,
+    );
+
+    let redeemerData: PlutusData;
+    if (typeof redeemer === "function") {
+      this.deferredRedeemers.set(`guard:${hash}`, redeemer);
+      redeemerData = PlutusData.newInteger(0n);
+    } else {
+      redeemerData = redeemer;
+    }
+
+    const redeemers = [...this.redeemers.values()];
+    redeemers.push(
+      Redeemer.fromCore({
+        index: guardIdx,
+        purpose: RedeemerPurpose["guarding"],
+        data: redeemerData.toCore(),
+        executionUnits: {
+          memory: this.params.maxExecutionUnitsPerTransaction.memory,
+          steps: this.params.maxExecutionUnitsPerTransaction.steps,
+        },
+      }),
+    );
+    this.redeemers.setValues(redeemers);
     return this;
   }
 
@@ -3538,8 +3679,19 @@ export class TxBuilder {
     for (const key of incomingSpentKeys) {
       this.subTransactionSpentInputs.add(key);
     }
-    for (const [credKey, credential] of incomingGuards) {
-      this.batchRequiredGuards.set(credKey, credential);
+    for (const keyHash of incomingGuards.keyHashes) {
+      this.guardKeyHashes.add(keyHash);
+      this.requiredWitnesses.add(HashAsPubKeyHex(keyHash));
+    }
+    for (const [hash, kind] of incomingGuards.scripts) {
+      if (!this.guardScripts.has(hash)) {
+        this.guardScripts.set(hash, { kind, hasRedeemer: false });
+      }
+      if (kind === "plutus") {
+        this.requiredPlutusScripts.add(hash);
+      } else {
+        this.requiredNativeScripts.add(hash);
+      }
     }
 
     this.syncSubTransactionsToBody();
@@ -3551,31 +3703,54 @@ export class TxBuilder {
    * Validates and collects `required_top_level_guards` from an incoming sub-transaction body
    * before mutating builder state.
    */
-  private collectIncomingTopLevelGuards(
-    body: SubTransactionBody,
-  ): Map<string, Credential> {
-    const incoming = new Map<string, Credential>();
+  private collectIncomingTopLevelGuards(body: SubTransactionBody): {
+    keyHashes: Ed25519KeyHashHex[];
+    scripts: Map<Hash28ByteBase16, "native" | "plutus">;
+  } {
+    const keyHashes: Ed25519KeyHashHex[] = [];
+    const scripts = new Map<Hash28ByteBase16, "native" | "plutus">();
     const required = body.requiredTopLevelGuards();
     if (!required || required.size === 0) {
-      return incoming;
+      return { keyHashes, scripts };
     }
 
     for (const [credential, datum] of required.entries()) {
       const core = credential.toCore();
-      if (core.type === CredentialType.KeyHash && datum !== null) {
+      if (core.type === CredentialType.KeyHash) {
+        if (datum !== null) {
+          throw new Error(
+            `TxBuilder addSubTransaction: KeyHash top-level guard ${core.hash} cannot carry a datum`,
+          );
+        }
+        keyHashes.push(Ed25519KeyHashHex(core.hash.toLowerCase()));
+        continue;
+      }
+
+      const hash = Hash28ByteBase16(core.hash.toLowerCase());
+      const incomingKind: "native" | "plutus" =
+        datum !== null ? "plutus" : "native";
+
+      const existing = this.guardScripts.get(hash);
+      if (existing && existing.kind !== incomingKind) {
         throw new Error(
-          `TxBuilder addSubTransaction: KeyHash top-level guard ${core.hash} cannot carry a datum`,
+          `TxBuilder addSubTransaction: ScriptHash top-level guard ${hash} conflicts with existing ${existing.kind} guard`,
         );
       }
-      if (core.type === CredentialType.ScriptHash && datum !== null) {
+      if (incomingKind === "native" && this.requiredPlutusScripts.has(hash)) {
         throw new Error(
-          `TxBuilder addSubTransaction: Plutus script top-level guard ${core.hash} (with datum) is not supported yet`,
+          `TxBuilder addSubTransaction: ScriptHash top-level guard ${hash} has no datum (native), but is already used as a Plutus script`,
         );
       }
-      incoming.set(credential.toCbor(), credential);
+      if (incomingKind === "plutus" && this.requiredNativeScripts.has(hash)) {
+        throw new Error(
+          `TxBuilder addSubTransaction: ScriptHash top-level guard ${hash} carries a datum (Plutus), but is already used as a native script`,
+        );
+      }
+
+      scripts.set(hash, incomingKind);
     }
 
-    return incoming;
+    return { keyHashes, scripts };
   }
 
   /** Writes attached sub-transactions to body key 23 while preserving each sub-tx's original bytes. */
@@ -3587,49 +3762,54 @@ export class TxBuilder {
 
   /**
    * Synchronizes top-level body key 14 (`requiredSigners` vs credential-form `guards`)
-   * and witness tracking from explicit required signers and sub-transaction guard requirements.
+   * and re-indexes any existing `RedeemerTag.Guarding` redeemers to match their
+   * 0-based positions in the emitted guards ordered set (matching ledger `GuardsScriptHashView`).
    *
    * Uses `body.setGuards(...)` in both branches so body key 14 is replaced in place
    * (`Guards.fromKeyHashes` encodes as legacy `requiredSigners`; `Guards.fromCredentials`
    * encodes as credential-form `guards` and clears `requiredSigners`).
    */
   private syncTopLevelGuards(): void {
-    const keyHashes = new Set<Ed25519KeyHashHex>(this.explicitRequiredSigners);
-    const scriptHashes = new Set<Hash28ByteBase16>();
-
-    for (const signer of this.explicitRequiredSigners) {
-      this.requiredWitnesses.add(HashAsPubKeyHex(signer));
-    }
-
-    for (const credential of this.batchRequiredGuards.values()) {
-      const core = credential.toCore();
-      if (core.type === CredentialType.KeyHash) {
-        keyHashes.add(Ed25519KeyHashHex(core.hash));
-        this.requiredWitnesses.add(HashAsPubKeyHex(core.hash));
-      } else {
-        scriptHashes.add(core.hash);
-        this.requiredNativeScripts.add(core.hash);
-      }
-    }
-
-    if (scriptHashes.size === 0) {
-      if (keyHashes.size > 0) {
-        this.body.setGuards(Serialization.Guards.fromKeyHashes([...keyHashes]));
-      }
-      return;
-    }
-
     const credentials: CredentialCore[] = [
-      ...[...keyHashes].map((hash) => ({
+      ...[...this.guardKeyHashes].map((hash) => ({
         type: CredentialType.KeyHash,
         hash: Hash28ByteBase16(hash),
       })),
-      ...[...scriptHashes].map((hash) => ({
+      ...[...this.guardScripts.keys()].map((hash) => ({
         type: CredentialType.ScriptHash,
         hash,
       })),
     ];
-    this.body.setGuards(Serialization.Guards.fromCredentials(credentials));
+
+    const redeemers = [...this.redeemers.values()];
+    let updatedIndices = false;
+    for (const redeemer of redeemers) {
+      if (redeemer.tag() !== RedeemerTag.Guarding) continue;
+      const oldIndex = Number(redeemer.index());
+      const oldCred = this.syncedGuardCredentials[oldIndex];
+      if (!oldCred) continue;
+      const newIndex = credentials.findIndex(
+        (c) => c.type === CredentialType.ScriptHash && c.hash === oldCred.hash,
+      );
+      if (newIndex !== oldIndex) {
+        redeemer.setIndex(BigInt(newIndex));
+        updatedIndices = true;
+      }
+    }
+    if (updatedIndices) {
+      this.redeemers.setValues(redeemers);
+    }
+
+    this.syncedGuardCredentials = credentials;
+
+    if (this.guardScripts.size === 0) {
+      if (this.guardKeyHashes.size > 0) {
+        this.body.setGuards(Guards.fromKeyHashes([...this.guardKeyHashes]));
+      }
+      return;
+    }
+
+    this.body.setGuards(Guards.fromCredentials(credentials));
   }
 
   /** Resolves a single pre-batch input referenced by a sub-transaction from local sources. */

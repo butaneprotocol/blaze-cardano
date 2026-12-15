@@ -20,6 +20,10 @@ import type {
 import type { IScriptData } from "./types";
 
 export function getScriptSize(script: Script): number {
+  const native = script.asNative();
+  if (native !== undefined) {
+    return native.toCbor().length / 2;
+  }
   const cborReader = new CborReader(script.toCbor());
   // cborReader.readTag();
   cborReader.readStartArray();
@@ -36,9 +40,9 @@ export function getScriptSize(script: Script): number {
  * for each range of script size, as defined in the protocol parameters.
  * See https://github.com/CardanoSolutions/ogmios/releases/tag/v6.5.0
  *
- * @param {readonly TransactionInput[]} refScripts - An array of reference inputs in the transaction.
+ * @param {Script[]} refScripts - Reference scripts present on inputs and reference inputs.
  * @returns {number} The calculated fee for all reference scripts.
- * @throws {Error} If a reference input cannot be resolved or if a reference script is not a Plutus script.
+ * @throws {Error} If minFeeReferenceScripts protocol parameter is not set.
  */
 export function calculateReferenceScriptFee(
   refScripts: Script[],

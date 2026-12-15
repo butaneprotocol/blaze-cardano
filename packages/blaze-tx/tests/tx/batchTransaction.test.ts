@@ -17,11 +17,13 @@ import {
   HexBlob,
   NativeScripts,
   NetworkId,
+  PlutusData,
   PlutusV2Script,
   PlutusV3Script,
   PolicyId,
   RedeemerPurpose,
   Redeemers,
+  RedeemerTag,
   RewardAccount,
   Script,
   Serialization,
@@ -886,7 +888,7 @@ describe("TxBuilder top-level CIP-0118 batching", () => {
       ).rejects.toThrow(new RegExp(guardNative.hash()));
     });
 
-    it("rejects KeyHash guards with a datum and Plutus script guards (with datum)", async () => {
+    it("rejects KeyHash guards with a datum", async () => {
       const u1 = utxo(1, ada(20n), aliceAddress);
       const batcherUtxo = utxo(2, ada(20n), batcherAddress);
 
@@ -900,23 +902,158 @@ describe("TxBuilder top-level CIP-0118 batching", () => {
           { utxos: [u1] },
         ),
       ).toThrow(/KeyHash.*datum/);
+    });
 
-      const plutusGuard = await builderFor(aliceAddress, [u1])
-        .payLovelace(bobAddress, 5_000_000n)
-        .addRequiredTopLevelGuard(
-          Credential.fromCore({
-            type: CredentialType.ScriptHash,
-            hash: Hash28ByteBase16("ef".repeat(28)),
-          }),
-          Void(),
-        )
-        .completeSubTransaction();
+    it("supports Plutus script required_top_level_guards with addGuard in either order and multiple sub-tx datums", async () => {
+      const u1 = utxo(1, ada(20n), aliceAddress);
+      const u2 = utxo(2, ada(20n), bobAddress);
+      const batcherUtxo = utxo(3, ada(30n), batcherAddress);
+      const collateralUtxo = utxo(4, ada(10n), batcherAddress);
+      const extraKey = Ed25519KeyHashHex("12".repeat(28));
+      const plutusGuardCred = Credential.fromCore({
+        type: CredentialType.ScriptHash,
+        hash: ALWAYS_TRUE_V3.hash(),
+      });
+
+      const sub1 = attachFakeVkey(
+        await builderFor(aliceAddress, [u1])
+          .payLovelace(bobAddress, 5_000_000n)
+          .addRequiredTopLevelGuard(plutusGuardCred, PlutusData.newInteger(10n))
+          .completeSubTransaction(),
+        1,
+      );
+      const sub2 = attachFakeVkey(
+        await builderFor(bobAddress, [u2])
+          .payLovelace(aliceAddress, 5_000_000n)
+          .addRequiredTopLevelGuard(keyCred("12"))
+          .addRequiredTopLevelGuard(plutusGuardCred, PlutusData.newInteger(20n))
+          .completeSubTransaction(),
+        2,
+      );
+
+      const plutusBatchBuilder = () =>
+        builderFor(batcherAddress, [batcherUtxo, collateralUtxo])
+          .useEvaluator(
+            vi.fn(async (draftTx: Transaction) =>
+              Redeemers.fromCore(
+                (draftTx.witnessSet().redeemers()?.values() ?? []).map((r) => ({
+                  ...r.toCore(),
+                  executionUnits: { memory: 50_000, steps: 20_000_000 },
+                })),
+              ),
+            ),
+          )
+          .provideCollateral([collateralUtxo])
+          .provideScript(ALWAYS_TRUE_V3);
+
+      // Order 1: addGuard before addSubTransaction (key guard shifts index 0 -> 1)
+      const tx1 = await plutusBatchBuilder()
+        .addGuard(plutusGuardCred, PlutusData.newInteger(99n))
+        .addSubTransaction(sub1, { utxos: [u1] })
+        .addSubTransaction(sub2, { utxos: [u2] })
+        .complete();
+
+      // Order 2: addSubTransaction before addGuard (deferred redeemer via preCompleteHook)
+      let deferredOwnIndex: number | undefined;
+      const tx2 = await plutusBatchBuilder()
+        .addSubTransaction(sub1, { utxos: [u1] })
+        .addSubTransaction(sub2, { utxos: [u2] })
+        .addPreCompleteHook(async (b) => {
+          b.addGuard(plutusGuardCred, (ctx) => {
+            deferredOwnIndex = ctx.ownIndex;
+            return PlutusData.newInteger(99n);
+          });
+        })
+        .complete();
+      expect(deferredOwnIndex).toBe(1);
+
+      for (const tx of [tx1, tx2]) {
+        const rt = Transaction.fromCbor(tx.toCbor());
+        expect(rt.body().requiredSigners()).toBeUndefined();
+        expect(rt.body().guards()?.credentials()).toEqual([
+          { type: CredentialType.KeyHash, hash: Hash28ByteBase16(extraKey) },
+          plutusGuardCred.toCore(),
+        ]);
+
+        const redeemers = rt.witnessSet().redeemers()?.values() ?? [];
+        expect(redeemers).toHaveLength(1);
+        expect(redeemers[0]!.tag()).toBe(RedeemerTag.Guarding);
+        expect(redeemers[0]!.index()).toBe(1n);
+        expect(redeemers[0]!.data().asInteger()).toBe(99n);
+
+        // Both sub-txs retain their distinct guard datums verbatim
+        const datums = rt
+          .body()
+          .subTransactions()!
+          .values()
+          .map((s) =>
+            [...s.body().requiredTopLevelGuards()!.entries()]
+              .find(([c]) => c.toCore().hash === ALWAYS_TRUE_V3.hash())?.[1]
+              ?.asInteger(),
+          );
+        expect(datums).toEqual([10n, 20n]);
+      }
+
+      // Missing top-level addGuard(cred, redeemer) throws at complete()
+      await expect(
+        plutusBatchBuilder()
+          .addSubTransaction(sub1, { utxos: [u1] })
+          .complete(),
+      ).rejects.toThrow(/missing a redeemer.*addGuard/i);
+
+      // Calling addGuard without redeemer after a sub-tx requires it as Plutus throws
       expect(() =>
-        builderFor(batcherAddress, [batcherUtxo]).addSubTransaction(
-          plutusGuard,
-          { utxos: [u1] },
-        ),
-      ).toThrow(/Plutus script top-level guard/);
+        builderFor(batcherAddress, [batcherUtxo])
+          .addSubTransaction(sub1, { utxos: [u1] })
+          .addGuard(plutusGuardCred),
+      ).toThrow(/Plutus script and requires a redeemer/);
+    });
+
+    it("rejects native-vs-Plutus required_top_level_guard conflicts without mutating builder state", async () => {
+      const u1 = utxo(1, ada(20n), aliceAddress);
+      const u2 = utxo(2, ada(20n), bobAddress);
+      const batcherUtxo = utxo(3, ada(20n), batcherAddress);
+      const guardNative = NativeScripts.after(Slot(5));
+      const sharedCred = Credential.fromCore({
+        type: CredentialType.ScriptHash,
+        hash: guardNative.hash(),
+      });
+
+      const subNative = await builderFor(aliceAddress, [u1])
+        .payLovelace(bobAddress, 5_000_000n)
+        .addRequiredTopLevelGuard(sharedCred)
+        .completeSubTransaction();
+      const subPlutus = await builderFor(bobAddress, [u2])
+        .payLovelace(aliceAddress, 5_000_000n)
+        .addRequiredTopLevelGuard(sharedCred, Void())
+        .completeSubTransaction();
+
+      // Native sub then Plutus sub -> throws and leaves builder cleanly completable with subNative alone
+      const builder = builderFor(batcherAddress, [batcherUtxo])
+        .provideScript(Script.newNativeScript(guardNative))
+        .setValidFrom(Slot(5))
+        .addSubTransaction(subNative, { utxos: [u1] });
+
+      expect(() =>
+        builder.addSubTransaction(subPlutus, { utxos: [u2] }),
+      ).toThrow(/conflicts with existing native guard/);
+
+      const tx = await builder.complete();
+      expect(tx.body().subTransactions()?.size()).toBe(1);
+
+      // Explicit native addGuard then Plutus sub -> throws
+      expect(() =>
+        builderFor(batcherAddress, [batcherUtxo])
+          .addGuard(sharedCred)
+          .addSubTransaction(subPlutus, { utxos: [u2] }),
+      ).toThrow(/conflicts with existing native guard/);
+
+      // Explicit Plutus addGuard then native sub -> throws
+      expect(() =>
+        builderFor(batcherAddress, [batcherUtxo])
+          .addGuard(sharedCred, Void())
+          .addSubTransaction(subNative, { utxos: [u1] }),
+      ).toThrow(/conflicts with existing plutus guard/);
     });
   });
 });
