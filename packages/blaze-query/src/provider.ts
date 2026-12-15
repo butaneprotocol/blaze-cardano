@@ -233,4 +233,5 @@ export const purposeToTag: { [key: string]: number } = {
   [RedeemerPurpose.withdrawal]: RedeemerTag.Reward,
   [RedeemerPurpose.vote]: RedeemerTag.Voting,
   [RedeemerPurpose.propose]: RedeemerTag.Proposing,
+  [RedeemerPurpose.guarding]: RedeemerTag.Guarding,
 };
