@@ -338,6 +338,9 @@ export type PlutusV2Script = C.Serialization.PlutusV2Script;
 export const PlutusV3Script = C.Serialization.PlutusV3Script;
 export type PlutusV3Script = C.Serialization.PlutusV3Script;
 
+export const PlutusV4Script = C.Serialization.PlutusV4Script;
+export type PlutusV4Script = C.Serialization.PlutusV4Script;
+
 export const Costmdls = C.Serialization.Costmdls;
 export type Costmdls = C.Serialization.Costmdls;
 

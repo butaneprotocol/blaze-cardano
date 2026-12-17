@@ -8,6 +8,7 @@ import { Address } from '@blaze-cardano/core';
 import { AssetId } from '@blaze-cardano/core';
 import type { Credential } from '@blaze-cardano/core';
 import { DatumHash } from '@blaze-cardano/core';
+import type { Evaluator } from '@blaze-cardano/core';
 import { Hash28ByteBase16 } from '@blaze-cardano/core';
 import { NetworkId } from '@blaze-cardano/core';
 import { PlutusData } from '@blaze-cardano/core';
@@ -38,20 +39,22 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
 export class Blockfrost extends Provider {
     constructor(params: {
         network: NetworkName;
-        projectId: string;
+        projectId?: string;
+        url?: string;
         withScriptRefCaching?: boolean;
+        evaluator?: Evaluator;
     });
     awaitTransactionConfirmation(txId: TransactionId, timeout?: number): Promise<boolean>;
     evaluateTransaction(tx: Transaction, additionalUtxos?: TransactionUnspentOutput[]): Promise<Redeemers>;
+    // (undocumented)
+    evaluator?: Evaluator;
     getParameters(): Promise<ProtocolParameters>;
     getUnspentOutputByNFT(nft: AssetId): Promise<TransactionUnspentOutput>;
     // Warning: (ae-forgotten-export) The symbol "BlockfrostUTxO" needs to be exported by the entry point index.d.ts
     getUnspentOutputs(address: Address | Credential, filter?: (utxo: BlockfrostUTxO) => boolean): Promise<TransactionUnspentOutput[]>;
     getUnspentOutputsWithAsset(address: Address | Credential, unit: AssetId): Promise<TransactionUnspentOutput[]>;
     // (undocumented)
-    headers(): {
-        project_id: string;
-    };
+    headers(): Record<string, string>;
     postTransactionToChain(tx: Transaction): Promise<TransactionId>;
     resolveDatum(datumHash: DatumHash): Promise<PlutusData>;
     // (undocumented)
@@ -71,14 +74,32 @@ export interface BlockfrostProtocolParametersResponse {
     coins_per_utxo_size: number;
     // (undocumented)
     collateral_percent: number;
-    // Warning: (ae-forgotten-export) The symbol "BlockfrostLanguageVersions" needs to be exported by the entry point index.d.ts
-    //
     // (undocumented)
-    cost_models: Record<BlockfrostLanguageVersions, {
-        [key: string]: number;
-    }>;
+    cost_models: {
+        PlutusV1: {
+            [key: string]: number;
+        };
+        PlutusV2: {
+            [key: string]: number;
+        };
+        PlutusV3: {
+            [key: string]: number;
+        };
+        PlutusV4?: {
+            [key: string]: number;
+        } | null;
+        [key: string]: {
+            [key: string]: number;
+        } | null | undefined;
+    };
     // (undocumented)
-    cost_models_raw: Record<BlockfrostLanguageVersions, number[]>;
+    cost_models_raw: {
+        PlutusV1: number[];
+        PlutusV2: number[];
+        PlutusV3: number[];
+        PlutusV4?: number[] | null;
+        [key: string]: number[] | null | undefined;
+    };
     // (undocumented)
     decentralisation_param: number;
     // (undocumented)
@@ -219,6 +240,8 @@ export type ChainPoint = {
 // @public (undocumented)
 export const findScriptRefInAddressUtxos: (provider: Provider, script: Script | Hash28ByteBase16, address?: Address) => Promise<TransactionUnspentOutput | undefined>;
 
+// Warning: (ae-forgotten-export) The symbol "BlockfrostLanguageVersions" needs to be exported by the entry point index.d.ts
+//
 // @public (undocumented)
 export const fromBlockfrostLanguageVersion: (x: BlockfrostLanguageVersions) => PlutusLanguageVersion;
 

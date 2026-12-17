@@ -163,20 +163,22 @@ export class Blaze<ProviderType extends Provider, WalletType extends Wallet> {
 export class Blockfrost extends Provider {
     constructor(params: {
         network: NetworkName;
-        projectId: string;
+        projectId?: string;
+        url?: string;
         withScriptRefCaching?: boolean;
+        evaluator?: Evaluator;
     });
     awaitTransactionConfirmation(txId: TransactionId, timeout?: number): Promise<boolean>;
     evaluateTransaction(tx: Transaction, additionalUtxos?: TransactionUnspentOutput[]): Promise<Redeemers>;
+    // (undocumented)
+    evaluator?: Evaluator;
     getParameters(): Promise<ProtocolParameters>;
     getUnspentOutputByNFT(nft: AssetId): Promise<TransactionUnspentOutput>;
     // Warning: (ae-forgotten-export) The symbol "BlockfrostUTxO" needs to be exported by the entry point index.d.ts
     getUnspentOutputs(address: Address | Credential, filter?: (utxo: BlockfrostUTxO) => boolean): Promise<TransactionUnspentOutput[]>;
     getUnspentOutputsWithAsset(address: Address | Credential, unit: AssetId): Promise<TransactionUnspentOutput[]>;
     // (undocumented)
-    headers(): {
-        project_id: string;
-    };
+    headers(): Record<string, string>;
     postTransactionToChain(tx: Transaction): Promise<TransactionId>;
     resolveDatum(datumHash: DatumHash): Promise<PlutusData>;
     // (undocumented)
@@ -196,14 +198,32 @@ export interface BlockfrostProtocolParametersResponse {
     coins_per_utxo_size: number;
     // (undocumented)
     collateral_percent: number;
-    // Warning: (ae-forgotten-export) The symbol "BlockfrostLanguageVersions" needs to be exported by the entry point index.d.ts
-    //
     // (undocumented)
-    cost_models: Record<BlockfrostLanguageVersions, {
-        [key: string]: number;
-    }>;
+    cost_models: {
+        PlutusV1: {
+            [key: string]: number;
+        };
+        PlutusV2: {
+            [key: string]: number;
+        };
+        PlutusV3: {
+            [key: string]: number;
+        };
+        PlutusV4?: {
+            [key: string]: number;
+        } | null;
+        [key: string]: {
+            [key: string]: number;
+        } | null | undefined;
+    };
     // (undocumented)
-    cost_models_raw: Record<BlockfrostLanguageVersions, number[]>;
+    cost_models_raw: {
+        PlutusV1: number[];
+        PlutusV2: number[];
+        PlutusV3: number[];
+        PlutusV4?: number[] | null;
+        [key: string]: number[] | null | undefined;
+    };
     // (undocumented)
     decentralisation_param: number;
     // (undocumented)
@@ -584,6 +604,7 @@ declare namespace Core {
         PlutusV1Script,
         PlutusV2Script,
         PlutusV3Script,
+        PlutusV4Script,
         PolicyId,
         PolicyIdToHash,
         PoolId,
@@ -822,6 +843,8 @@ export const findScriptRefInAddressUtxos: (provider: Provider, script: Script | 
 // @public (undocumented)
 type Fraction = C.Cardano.Fraction;
 
+// Warning: (ae-forgotten-export) The symbol "BlockfrostLanguageVersions" needs to be exported by the entry point index.d.ts
+//
 // @public (undocumented)
 export const fromBlockfrostLanguageVersion: (x: BlockfrostLanguageVersions) => PlutusLanguageVersion;
 
@@ -1205,6 +1228,12 @@ const PlutusV3Script: typeof C.Serialization.PlutusV3Script;
 
 // @public (undocumented)
 type PlutusV3Script = C.Serialization.PlutusV3Script;
+
+// @public (undocumented)
+const PlutusV4Script: typeof C.Serialization.PlutusV4Script;
+
+// @public (undocumented)
+type PlutusV4Script = C.Serialization.PlutusV4Script;
 
 // @public (undocumented)
 const PolicyId: (value: string) => C.Cardano.PolicyId;

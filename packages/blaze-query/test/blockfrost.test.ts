@@ -6,7 +6,9 @@ import {
   Hash28ByteBase16,
   HexBlob,
   PlutusData,
+  PlutusLanguageVersion,
   PlutusV2Script,
+  PlutusV4Script,
   Redeemer,
   RedeemerPurpose,
   Redeemers,
@@ -17,7 +19,7 @@ import {
   type Evaluator,
   type Transaction,
 } from "@blaze-cardano/core";
-import { Blockfrost } from "../src";
+import { Blockfrost, fromBlockfrostLanguageVersion } from "../src";
 
 const address = Address.fromBech32(
   "addr_test1qrp8nglm8d8x9w783c5g0qa4spzaft5z5xyx0kp495p8wksjrlfzuz6h4ssxlm78v0utlgrhryvl2gvtgp53a6j9zngqtjfk6s",
@@ -26,6 +28,9 @@ const txHash = TransactionId("1".repeat(64));
 const datumCbor = "d87980";
 const alwaysTrueScript: Script = Script.newPlutusV2Script(
   new PlutusV2Script(HexBlob("510100003222253330044a229309b2b2b9a1")),
+);
+const alwaysTrueV4Script: Script = Script.newPlutusV4Script(
+  new PlutusV4Script(HexBlob("510100003222253330044a229309b2b2b9a1")),
 );
 
 const jsonResponse = (body: unknown, init?: ResponseInit) =>
@@ -139,6 +144,66 @@ describe("Blockfrost", () => {
     expect(params.costModels.get(0)).toEqual([1, 2, 3]);
     expect(params.costModels.get(1)).toEqual([4, 5, 6]);
     expect(params.costModels.get(2)).toEqual([7, 8, 9]);
+  });
+
+  test("maps PlutusV4 cost models and ignores unknown future or null cost-model entries", async () => {
+    const base = protocolParametersResponse();
+    mockFetch(
+      jsonResponse({
+        ...base,
+        cost_models: {
+          ...base.cost_models,
+          PlutusV4: {},
+          PlutusV5: {},
+        },
+        cost_models_raw: {
+          ...base.cost_models_raw,
+          PlutusV4: [10, 11, 12],
+          PlutusV5: [13, 14, 15],
+          PlutusNull: null,
+        },
+      }),
+    );
+
+    const params = await blockfrost().getParameters();
+
+    expect(params.costModels.size).toBe(4);
+    expect(params.costModels.get(PlutusLanguageVersion.V1)).toEqual([1, 2, 3]);
+    expect(params.costModels.get(PlutusLanguageVersion.V2)).toEqual([4, 5, 6]);
+    expect(params.costModels.get(PlutusLanguageVersion.V3)).toEqual([7, 8, 9]);
+    expect(params.costModels.get(PlutusLanguageVersion.V4)).toEqual([
+      10, 11, 12,
+    ]);
+  });
+
+  test("fromBlockfrostLanguageVersion maps PlutusV4 and throws on unsupported versions", () => {
+    expect(fromBlockfrostLanguageVersion("PlutusV4")).toBe(
+      PlutusLanguageVersion.V4,
+    );
+    expect(() => fromBlockfrostLanguageVersion("PlutusV99" as never)).toThrow(
+      'Unsupported language version "PlutusV99"',
+    );
+  });
+
+  test("resolves PlutusV4 reference scripts on UTxOs", async () => {
+    const scriptHash = alwaysTrueV4Script.hash();
+    const rawBytes = alwaysTrueV4Script.asPlutusV4()!.rawBytes();
+    mockFetch(
+      jsonResponse([
+        blockfrostUtxo({
+          reference_script_hash: scriptHash,
+        }),
+      ]),
+      jsonResponse({ type: "plutusV4" }),
+      jsonResponse({ cbor: rawBytes }),
+    );
+
+    const [utxo] = await blockfrost().getUnspentOutputs(address);
+    const scriptRef = utxo?.output().scriptRef();
+
+    expect(scriptRef?.language()).toBe(4);
+    expect(scriptRef?.hash()).toBe(scriptHash);
+    expect(scriptRef?.asPlutusV4()?.rawBytes()).toBe(rawBytes);
   });
 
   test("parses address UTxO responses", async () => {

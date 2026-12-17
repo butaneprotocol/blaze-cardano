@@ -2,11 +2,14 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   Address,
   AssetId,
+  Costmdls,
   DatumHash,
   ExUnits,
   HexBlob,
   PlutusData,
+  PlutusLanguageVersion,
   PlutusV2Script,
+  PlutusV4Script,
   Redeemer,
   RedeemerPurpose,
   Redeemers,
@@ -29,6 +32,9 @@ const txHash = TransactionId("1".repeat(64));
 const datumCbor = "d87980";
 const alwaysTrueScript: Script = Script.newPlutusV2Script(
   new PlutusV2Script(HexBlob("510100003222253330044a229309b2b2b9a1")),
+);
+const alwaysTrueV4Script: Script = Script.newPlutusV4Script(
+  new PlutusV4Script(HexBlob("510100003222253330044a229309b2b2b9a1")),
 );
 
 type OgmiosMock = {
@@ -143,10 +149,36 @@ describe("Kupmios", () => {
     expect(params.costModels.get(0)).toEqual([1, 2, 3]);
     expect(params.costModels.get(1)).toEqual([4, 5, 6]);
     expect(params.costModels.get(2)).toEqual([7, 8, 9]);
+    expect(params.costModels.has(PlutusLanguageVersion.V4)).toBe(false);
     expect(params.prices).toEqual({
       memory: 577 / 10000,
       steps: 721 / 10000000,
     });
+  });
+
+  test("maps PlutusV4 cost models and ignores unknown future keys from Ogmios", async () => {
+    const ogmios = makeOgmios();
+    const base = protocolParameters();
+    ogmios.queryLedgerStateProtocolParameters.mockResolvedValue({
+      ...base,
+      plutusCostModels: {
+        ...base.plutusCostModels,
+        "plutus:v4": [10n, 11n, 12n],
+        "plutus:v5": [13, 14, 15],
+      },
+    });
+
+    const params = await provider(ogmios).getParameters();
+
+    expect(params.costModels.size).toBe(4);
+    expect(params.costModels.get(PlutusLanguageVersion.V4)).toEqual([
+      10, 11, 12,
+    ]);
+    expect(
+      Costmdls.fromCore(params.costModels)
+        .toCore()
+        .get(PlutusLanguageVersion.V4),
+    ).toEqual([10, 11, 12]);
   });
 
   test("parses Kupo address UTxO responses", async () => {
@@ -224,6 +256,46 @@ describe("Kupmios", () => {
     const [utxo] = await provider(ogmios).getUnspentOutputs(address);
 
     expect(utxo?.output().scriptRef()?.hash()).toBe(scriptHash);
+  });
+
+  test("resolves PlutusV4 referenced scripts while parsing UTxOs", async () => {
+    const ogmios = makeOgmios();
+    const scriptHash = alwaysTrueV4Script.hash();
+    const rawBytes = alwaysTrueV4Script.asPlutusV4()!.rawBytes();
+    mockFetch(
+      textResponse([
+        kupoUtxo({
+          script_hash: scriptHash,
+        }),
+      ]),
+      jsonResponse({
+        language: "plutus:v4",
+        script: rawBytes,
+      }),
+    );
+
+    const [utxo] = await provider(ogmios).getUnspentOutputs(address);
+    const scriptRef = utxo?.output().scriptRef();
+
+    expect(scriptRef?.language()).toBe(4);
+    expect(scriptRef?.hash()).toBe(scriptHash);
+    expect(scriptRef?.asPlutusV4()?.rawBytes()).toBe(rawBytes);
+  });
+
+  test("serializes PlutusV4 reference scripts in additional UTxOs for Ogmios", () => {
+    const output = new TransactionOutput(address, new Value(5_000_000n));
+    output.setScriptRef(alwaysTrueV4Script);
+    const utxo = new TransactionUnspentOutput(
+      new TransactionInput(txHash, 0n),
+      output,
+    );
+
+    const [serialized] = Kupmios.serializeUtxos([utxo]);
+
+    expect(serialized?.script).toEqual({
+      language: "plutus:v4",
+      cbor: alwaysTrueV4Script.asPlutusV4()!.rawBytes(),
+    });
   });
 
   test("resolves script references through the provider fallback", async () => {
