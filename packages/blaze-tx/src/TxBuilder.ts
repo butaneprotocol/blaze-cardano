@@ -6,14 +6,12 @@ import type {
   PolicyId,
   AssetName,
   TokenMap,
-  RewardAccount,
   ProtocolParameters,
   Datum,
   Evaluator,
   Slot,
   PoolId,
   StakeDelegationCertificate,
-  NetworkId,
   Metadata,
   Anchor,
   DelegateRepresentative,
@@ -48,6 +46,8 @@ import {
   Redeemer,
   RedeemerPurpose,
   Address,
+  NetworkId,
+  RewardAccount,
   Ed25519PublicKeyHex,
   Credential,
   CredentialType,
@@ -216,6 +216,8 @@ export class TransactionSafetyError extends Error {
     this.name = "TransactionSafetyError";
   }
 }
+
+const MAX_UINT64 = (1n << 64n) - 1n;
 
 const assertPositiveAssetQuantities = (
   operation: string,
@@ -2238,6 +2240,7 @@ export class TxBuilder {
         "Cannot complete transaction without setting a network id",
       );
     }
+    this.validateDirectDepositsNetwork("TxBuilder complete");
     // TODO: Potential bug with js SDK where setting the network to testnet causes the tx body CBOR to fail
     // this.body.setNetworkId(this.networkId);
     let iterations = 0;
@@ -3327,6 +3330,129 @@ export class TxBuilder {
   }
 
   /**
+   * Adds a Dijkstra-era direct deposit (CIP-0159, body key 25) paying lovelace
+   * directly into a registered reward account without creating a UTxO or
+   * requiring the recipient's witness.
+   *
+   * Calling this multiple times for the same reward account sums the deposited
+   * amounts. On the Dijkstra ledger, transactions carrying `direct_deposits`
+   * cannot also execute Plutus V1–V3 scripts.
+   *
+   * @param {RewardAccount} rewardAccount - The destination reward account (`stake1...` / `stake_test1...`).
+   * @param {bigint} amount - The positive amount of lovelace to deposit.
+   * @returns {TxBuilder} The same transaction builder.
+   * @throws {Error} If `rewardAccount` is not a valid reward address, `amount` is not positive,
+   *   the accumulated amount exceeds uint64, or the reward account's network does not match
+   *   the builder's configured network id.
+   * @experimental Dijkstra-era feature; not live on mainnet.
+   */
+  addDirectDeposit(rewardAccount: RewardAccount, amount: bigint): TxBuilder {
+    if (amount <= 0n) {
+      throw new Error(
+        "TxBuilder addDirectDeposit: deposit amount must be positive.",
+      );
+    }
+    if (amount > MAX_UINT64) {
+      throw new Error(
+        `TxBuilder addDirectDeposit: deposit amount ${amount} exceeds maximum uint64 coin value.`,
+      );
+    }
+    const { canonicalAccount, networkId } =
+      this.parseDirectDepositRewardAccount(
+        rewardAccount,
+        "TxBuilder addDirectDeposit",
+      );
+    if (this.networkId !== undefined && networkId !== this.networkId) {
+      throw new Error(
+        `TxBuilder addDirectDeposit: reward account "${rewardAccount}" does not match builder network id (${this.networkId}).`,
+      );
+    }
+
+    const directDeposits: Map<RewardAccount, bigint> =
+      this.body.directDeposits() ?? new Map();
+    const existing = directDeposits.get(canonicalAccount) ?? 0n;
+    const total = existing + amount;
+    if (total > MAX_UINT64) {
+      throw new Error(
+        `TxBuilder addDirectDeposit: total deposit amount ${total} for "${canonicalAccount}" exceeds maximum uint64 coin value.`,
+      );
+    }
+    directDeposits.set(canonicalAccount, total);
+    this.body.setDirectDeposits(directDeposits);
+    return this;
+  }
+
+  private parseDirectDepositRewardAccount(
+    rewardAccount: RewardAccount,
+    prefix: string,
+  ): { canonicalAccount: RewardAccount; networkId: NetworkId } {
+    let rewardAddress;
+    try {
+      rewardAddress = Address.fromBech32(rewardAccount).asReward();
+    } catch {
+      rewardAddress = undefined;
+    }
+    if (!rewardAddress) {
+      throw new Error(`${prefix}: invalid reward account "${rewardAccount}".`);
+    }
+    const networkId = rewardAddress.toAddress().getNetworkId();
+    if (networkId !== NetworkId.Testnet && networkId !== NetworkId.Mainnet) {
+      throw new Error(`${prefix}: invalid reward account "${rewardAccount}".`);
+    }
+    const canonicalAccount = RewardAccount(
+      rewardAddress.toAddress().toBech32(),
+    );
+    if (rewardAccount.toLowerCase() !== canonicalAccount) {
+      throw new Error(`${prefix}: invalid reward account "${rewardAccount}".`);
+    }
+    return { canonicalAccount, networkId };
+  }
+
+  private validateDirectDepositEntries(
+    directDeposits: Map<RewardAccount, bigint> | undefined,
+    prefix: string,
+    expectedNetworkId?: NetworkId,
+  ): void {
+    if (!directDeposits) return;
+    for (const [account, amount] of directDeposits.entries()) {
+      if (amount <= 0n) {
+        throw new Error(`${prefix}: direct deposit amount must be positive.`);
+      }
+      if (amount > MAX_UINT64) {
+        throw new Error(
+          `${prefix}: direct deposit amount ${amount} exceeds maximum uint64 coin value.`,
+        );
+      }
+      const { networkId } = this.parseDirectDepositRewardAccount(
+        account,
+        prefix,
+      );
+      if (expectedNetworkId !== undefined && networkId !== expectedNetworkId) {
+        throw new Error(
+          `${prefix}: direct deposit reward account "${account}" does not match builder network id (${expectedNetworkId}).`,
+        );
+      }
+    }
+  }
+
+  private validateDirectDepositsNetwork(prefix: string): void {
+    const expectedNetworkId =
+      this.networkId ?? this.changeAddress?.getNetworkId();
+    this.validateDirectDepositEntries(
+      this.body.directDeposits(),
+      prefix,
+      expectedNetworkId,
+    );
+    for (const subTx of this.subTransactions) {
+      this.validateDirectDepositEntries(
+        subTx.body().directDeposits(),
+        `${prefix} (sub-transaction ${subTx.getId()})`,
+        expectedNetworkId,
+      );
+    }
+  }
+
+  /**
    * Adds a required signer to the transaction. This is necessary for transactions that must be explicitly signed by a particular key.
    *
    * @param {Ed25519KeyHashHex} signer - The hash of the Ed25519 public key that is required to sign the transaction.
@@ -3669,6 +3795,11 @@ export class TxBuilder {
     }
 
     const incomingGuards = this.collectIncomingTopLevelGuards(body);
+    this.validateDirectDepositEntries(
+      body.directDeposits(),
+      `TxBuilder addSubTransaction (${id})`,
+      this.networkId,
+    );
 
     for (const utxo of options.utxos ?? []) {
       this.subTransactionUtxos.set(utxo.input().toCbor(), utxo);
@@ -3921,6 +4052,7 @@ export class TxBuilder {
         "Cannot complete sub-transaction without setting change address",
       );
     }
+    this.validateDirectDepositsNetwork("TxBuilder");
     if (
       this.requiredPlutusScripts.size > 0 ||
       this.redeemers.size() > 0 ||
