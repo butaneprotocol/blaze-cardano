@@ -554,6 +554,8 @@ declare namespace Core {
         GovernanceAction,
         GovernanceActionId,
         GovernanceActionKind,
+        Guards,
+        GuardsKind,
         HardForkInitiationAction,
         Hash,
         Hash28ByteBase16,
@@ -598,6 +600,7 @@ declare namespace Core {
         Redeemers,
         RegAndDeregCertificateTypes,
         RegisterDelegateRepresentative,
+        RequireGuard,
         RewardAccount,
         RewardAddress,
         SLOT_CONFIG_NETWORK,
@@ -855,6 +858,18 @@ const GovernanceActionKind: typeof C.Serialization.GovernanceActionKind;
 // @public (undocumented)
 type GovernanceActionKind = C.Serialization.GovernanceActionKind;
 
+// @public (undocumented)
+const Guards: typeof C.Serialization.Guards;
+
+// @public (undocumented)
+type Guards = C.Serialization.Guards;
+
+// @public (undocumented)
+const GuardsKind: typeof C.Serialization.GuardsKind;
+
+// @public (undocumented)
+type GuardsKind = C.Serialization.GuardsKind;
+
 // @public
 const hardCodedProtocolParams: ProtocolParameters;
 
@@ -1100,7 +1115,7 @@ type NativeScript = C.Serialization.NativeScript;
 
 // @public (undocumented)
 namespace nativescript_d_exports {
-    export { address, after, allOf, anyOf, atLeastNOfK, before, justAddress };
+    export { address, after, allOf, anyOf, atLeastNOfK, before, justAddress, requireGuard };
 }
 
 // @public (undocumented)
@@ -1404,6 +1419,7 @@ type Redeemer = C.Serialization.Redeemer;
 // @public
 export interface RedeemerContext {
     fee: bigint;
+    guards: CredentialCore[];
     ownIndex: number;
     sortedMints: Array<{
         policyId: string;
@@ -1442,6 +1458,12 @@ const RegisterDelegateRepresentative: typeof C.Serialization.RegisterDelegateRep
 
 // @public (undocumented)
 type RegisterDelegateRepresentative = C.Serialization.RegisterDelegateRepresentative;
+
+// @public (undocumented)
+const RequireGuard: typeof C.Serialization.RequireGuard;
+
+// @public (undocumented)
+type RequireGuard = C.Serialization.RequireGuard;
 
 // @public (undocumented)
 const RewardAccount: {
@@ -1726,6 +1748,7 @@ export class TxBuilder {
     addAdditionalSigners(amount: number): TxBuilder;
     addDelegation(delegator: Credential, poolId: PoolId, redeemer?: PlutusData): TxBuilder;
     addDeregisterStake(credential: Credential, redeemer?: PlutusData, deposit?: bigint): TxBuilder;
+    addGuard(credential: Credential, redeemer?: PlutusData | DeferredRedeemer): TxBuilder;
     addInput<T extends TypedScript<PlutusData, PlutusData> = TypedScript<PlutusData, PlutusData>>(utxo: TransactionUnspentOutput, redeemer?: TypedScriptRedeemer<T> | DeferredRedeemer, unhashDatum?: TypedScriptDatum<T>): TxBuilder;
     addMint(policy: PolicyId, assets: Map<AssetName, bigint>, redeemer?: PlutusData | DeferredRedeemer): this;
     addOutput(output: TransactionOutput): TxBuilder;

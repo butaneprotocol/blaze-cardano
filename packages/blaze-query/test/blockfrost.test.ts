@@ -10,6 +10,7 @@ import {
   Redeemer,
   RedeemerPurpose,
   Redeemers,
+  RedeemerTag,
   Script,
   TransactionId,
   TransactionInput,
@@ -104,10 +105,10 @@ const protocolParametersResponse = () => ({
   min_fee_ref_script_cost_per_byte: 15,
 });
 
-const txWithRedeemers = () => {
+const txWithRedeemers = (purpose = RedeemerPurpose.spend, index = 0) => {
   const redeemer = Redeemer.fromCore({
-    index: 0,
-    purpose: RedeemerPurpose.spend,
+    index,
+    purpose,
     data: PlutusData.fromCbor(HexBlob(datumCbor)).toCore(),
     executionUnits: ExUnits.fromCore({ memory: 0, steps: 0 }).toCore(),
   });
@@ -264,6 +265,32 @@ describe("Blockfrost", () => {
       memory: 123,
       steps: 456,
     });
+  });
+
+  test("evaluates guarding redeemers for both guarding and guard pointer tags", async () => {
+    for (const pointer of ["guarding:2", "guard:2"]) {
+      mockFetch(
+        jsonResponse({
+          result: {
+            EvaluationResult: {
+              [pointer]: { memory: 321, steps: 654 },
+            },
+          },
+        }),
+      );
+
+      const evaluated = await blockfrost().evaluateTransaction(
+        txWithRedeemers(RedeemerPurpose.guarding, 2),
+      );
+      const [evaluatedRedeemer] = evaluated.values();
+
+      expect(evaluatedRedeemer?.tag()).toBe(RedeemerTag.Guarding);
+      expect(evaluatedRedeemer?.index()).toBe(2n);
+      expect(evaluatedRedeemer?.exUnits().toCore()).toEqual({
+        memory: 321,
+        steps: 654,
+      });
+    }
   });
 
   test("delegates evaluateTransaction to custom evaluator when configured", async () => {

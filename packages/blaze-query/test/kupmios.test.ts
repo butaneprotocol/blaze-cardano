@@ -10,6 +10,7 @@ import {
   Redeemer,
   RedeemerPurpose,
   Redeemers,
+  RedeemerTag,
   Script,
   TransactionId,
   TransactionInput,
@@ -19,6 +20,7 @@ import {
   type Transaction,
 } from "@blaze-cardano/core";
 import { Kupmios } from "../src/kupmios";
+import { purposeToTag } from "../src/provider";
 
 const address = Address.fromBech32(
   "addr_test1qrp8nglm8d8x9w783c5g0qa4spzaft5z5xyx0kp495p8wksjrlfzuz6h4ssxlm78v0utlgrhryvl2gvtgp53a6j9zngqtjfk6s",
@@ -108,9 +110,9 @@ const protocolParameters = () => ({
   minFeeReferenceScripts: { base: 1, range: 1, multiplier: 1 },
 });
 
-const txWithRedeemers = (purpose = RedeemerPurpose.spend) => {
+const txWithRedeemers = (purpose = RedeemerPurpose.spend, index = 0) => {
   const redeemer = Redeemer.fromCore({
-    index: 0,
+    index,
     purpose,
     data: PlutusData.fromCbor(HexBlob(datumCbor)).toCore(),
     executionUnits: ExUnits.fromCore({ memory: 0, steps: 0 }).toCore(),
@@ -300,6 +302,31 @@ describe("Kupmios", () => {
       memory: 123,
       steps: 456,
     });
+  });
+
+  test("maps RedeemerPurpose.guarding and matches Ogmios guard/guarding evaluation results", async () => {
+    expect(purposeToTag[RedeemerPurpose.guarding]).toBe(RedeemerTag.Guarding);
+
+    for (const ogmiosPurpose of ["guard", "guarding"]) {
+      const ogmios = makeOgmios();
+      ogmios.evaluateTransaction.mockResolvedValue([
+        {
+          validator: { purpose: ogmiosPurpose, index: 2 },
+          budget: { memory: 321, cpu: 654 },
+        },
+      ]);
+      const tx = txWithRedeemers(RedeemerPurpose.guarding, 2);
+
+      const evaluated = await provider(ogmios).evaluateTransaction(tx, []);
+      const [evaluatedRedeemer] = evaluated.values();
+
+      expect(evaluatedRedeemer?.tag()).toBe(RedeemerTag.Guarding);
+      expect(evaluatedRedeemer?.index()).toBe(2n);
+      expect(evaluatedRedeemer?.exUnits().toCore()).toEqual({
+        memory: 321,
+        steps: 654,
+      });
+    }
   });
 
   test("drops additional UTxOs that already exist on chain", async () => {

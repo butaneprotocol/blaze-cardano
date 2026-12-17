@@ -27,6 +27,7 @@ import {
   PlutusV2Script,
   PlutusV3Script,
   Redeemers,
+  RedeemerTag,
   Script,
   TransactionId,
   TransactionInput,
@@ -641,7 +642,9 @@ export class Blockfrost extends Provider {
     const result = json.result.EvaluationResult;
     for (const redeemerPointer in result) {
       const [pTag, pIndex] = redeemerPointer.split(":");
-      const purpose = purposeToTag[pTag!];
+      const purpose =
+        purposeToTag[pTag!] ??
+        (pTag === "guard" ? RedeemerTag.Guarding : undefined);
       const index = BigInt(pIndex!);
       const data = result[redeemerPointer]!;
       const exUnits = ExUnits.fromCore({

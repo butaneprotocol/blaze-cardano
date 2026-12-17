@@ -4,8 +4,10 @@ import {
   AuxiliaryData,
   hardCodedProtocolParams,
   HexBlob,
+  NativeScripts,
   PlutusV3Script,
   Script,
+  Slot,
   TransactionOutput,
 } from "@blaze-cardano/core";
 import * as value from "../src/value";
@@ -16,6 +18,7 @@ import {
   calculateMinAda,
   calculateReferenceScriptFee,
   getAuxiliaryDataHash,
+  getScriptSize,
   insertSorted,
 } from "../src";
 
@@ -37,6 +40,17 @@ describe("Fee Calculation", () => {
         ),
       ),
     ).toBe(4489380);
+  });
+
+  it("should measure and price native reference scripts via getScriptSize", () => {
+    const ns = NativeScripts.after(Slot(42));
+    const script = Script.newNativeScript(ns);
+    const expectedBytes = ns.toCbor().length / 2;
+
+    expect(getScriptSize(script)).toBe(expectedBytes);
+    expect(calculateReferenceScriptFee([script], hardCodedProtocolParams)).toBe(
+      expectedBytes * hardCodedProtocolParams.minFeeReferenceScripts!.base,
+    );
   });
 
   it("should calculate the correct minADA when a different coinsPerUtxoByte param is provided", () => {

@@ -478,7 +478,10 @@ export class Kupmios extends Provider {
                     x.tag() === RedeemerTag.Reward) ||
                   // Ogmios returns "publish" but RedeemerPurpose enum uses "certificate"
                   (redeemerData.validator.purpose === "publish" &&
-                    x.tag() === RedeemerTag.Cert)),
+                    x.tag() === RedeemerTag.Cert) ||
+                  // Ogmios uses bare verbs ("guard") while RedeemerPurpose enum uses "guarding"
+                  (redeemerData.validator.purpose === "guard" &&
+                    x.tag() === RedeemerTag.Guarding)),
             );
 
             if (!redeemer) {
