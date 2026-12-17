@@ -26,6 +26,7 @@ import {
   PlutusV1Script,
   PlutusV2Script,
   PlutusV3Script,
+  PlutusV4Script,
   NetworkId,
   RedeemerTag,
   getBurnAddress,
@@ -53,6 +54,7 @@ export class Kupmios extends Provider {
     "plutus:v1",
     "plutus:v2",
     "plutus:v3",
+    "plutus:v4",
   ];
 
   static readonly confirmationTimeout: number = 20_000;
@@ -249,12 +251,13 @@ export class Kupmios extends Provider {
       const createCostModels = (versions: string[], result: any) => {
         const costModels = new Map<number, number[]>();
         versions.forEach((version, index) => {
-          costModels.set(
-            index,
-            result.plutusCostModels?.[version]
-              ? result.plutusCostModels[version].map((val: number) => val)
-              : [],
-          );
+          const values = result.plutusCostModels?.[version];
+          if (Array.isArray(values)) {
+            costModels.set(
+              index,
+              values.map((val: number | bigint) => Number(val)),
+            );
+          }
         });
         return costModels;
       };
@@ -285,7 +288,7 @@ export class Kupmios extends Provider {
         maxValueSize: result.maxValueSize?.bytes || 0,
         collateralPercentage: result.collateralPercentage || 0,
         maxCollateralInputs: result.maxCollateralInputs || 0,
-        costModels: costModels || {},
+        costModels,
         prices: {
           steps: this.parseFraction(result.scriptExecutionPrices!.cpu),
           memory: this.parseFraction(result.scriptExecutionPrices!.memory),
@@ -409,6 +412,8 @@ export class Kupmios extends Provider {
         return Script.newPlutusV2Script(new PlutusV2Script(result.script));
       case "plutus:v3":
         return Script.newPlutusV3Script(new PlutusV3Script(result.script));
+      case "plutus:v4":
+        return Script.newPlutusV4Script(new PlutusV4Script(result.script));
 
       default:
         throw new Error(`Unsupported script language: ${result.language}`);
@@ -542,21 +547,45 @@ export class Kupmios extends Provider {
           }
         | undefined;
       if (scriptRef) {
-        // TODO: Cardano Core SDK comes back with these language numbers.
-        // 0 = native
-        // 1 = plutusV1
-        // 2 = plutusV2
-        // 3 = plutusV3
+        // Cardano Core SDK ScriptLanguage values:
+        // 0 = native, 1 = plutusV1, 2 = plutusV2, 3 = plutusV3, 4 = plutusV4
         const langIndex = scriptRef.language();
-        const language = Kupmios.plutusVersions[langIndex - 1];
-
-        script = {
-          language: language || "native",
-          cbor:
-            langIndex === 0
-              ? scriptRef.toCbor()
-              : scriptRef[`asPlutusV${langIndex}`]()!.rawBytes(),
-        };
+        switch (langIndex) {
+          case 0:
+            script = {
+              language: "native",
+              cbor: scriptRef.toCbor(),
+            };
+            break;
+          case 1:
+            script = {
+              language: "plutus:v1",
+              cbor: scriptRef.asPlutusV1()!.rawBytes(),
+            };
+            break;
+          case 2:
+            script = {
+              language: "plutus:v2",
+              cbor: scriptRef.asPlutusV2()!.rawBytes(),
+            };
+            break;
+          case 3:
+            script = {
+              language: "plutus:v3",
+              cbor: scriptRef.asPlutusV3()!.rawBytes(),
+            };
+            break;
+          case 4:
+            script = {
+              language: "plutus:v4",
+              cbor: scriptRef.asPlutusV4()!.rawBytes(),
+            };
+            break;
+          default:
+            throw new Error(
+              `Unsupported script language: ${String(langIndex)}`,
+            );
+        }
       }
       return {
         transaction: {

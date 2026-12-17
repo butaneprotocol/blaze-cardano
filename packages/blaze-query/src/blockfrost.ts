@@ -26,6 +26,7 @@ import {
   PlutusV1Script,
   PlutusV2Script,
   PlutusV3Script,
+  PlutusV4Script,
   Redeemers,
   RedeemerTag,
   Script,
@@ -160,11 +161,11 @@ export class Blockfrost extends Provider {
 
     // Build cost models
     const costModels: CostModels = new Map();
-    for (const [key, value] of Object.entries(response.cost_models_raw)) {
-      costModels.set(
-        fromBlockfrostLanguageVersion(key as BlockfrostLanguageVersions),
-        value,
-      );
+    for (const [key, value] of Object.entries(response.cost_models_raw ?? {})) {
+      const version = BLOCKFROST_LANGUAGE_VERSIONS.get(key);
+      if (version !== undefined && Array.isArray(value)) {
+        costModels.set(version, value);
+      }
     }
 
     return {
@@ -684,7 +685,7 @@ export class Blockfrost extends Provider {
       headers: this.headers(),
     });
     const typeResponse = await this.parseJsonResponse<{
-      type: "timelock" | "plutusV1" | "plutusV2" | "plutusV3";
+      type: "timelock" | "plutusV1" | "plutusV2" | "plutusV3" | "plutusV4";
     }>(typeResp, "getScriptRef");
 
     const type = typeResponse.type;
@@ -719,6 +720,12 @@ export class Blockfrost extends Provider {
         this.scriptCache.set(
           scriptHash,
           Script.newPlutusV3Script(new PlutusV3Script(cbor)),
+        );
+        break;
+      case "plutusV4":
+        this.scriptCache.set(
+          scriptHash,
+          Script.newPlutusV4Script(new PlutusV4Script(cbor)),
         );
         break;
       default:
@@ -818,19 +825,30 @@ export class Blockfrost extends Provider {
   }
 }
 
-type BlockfrostLanguageVersions = "PlutusV1" | "PlutusV2" | "PlutusV3";
+type BlockfrostLanguageVersions =
+  | "PlutusV1"
+  | "PlutusV2"
+  | "PlutusV3"
+  | "PlutusV4";
+
+const BLOCKFROST_LANGUAGE_VERSIONS = new Map<string, PlutusLanguageVersion>([
+  ["PlutusV1", PlutusLanguageVersion.V1],
+  ["PlutusV2", PlutusLanguageVersion.V2],
+  ["PlutusV3", PlutusLanguageVersion.V3],
+  ["PlutusV4", PlutusLanguageVersion.V4],
+]);
+
 /** @public */
 export const fromBlockfrostLanguageVersion = (
   x: BlockfrostLanguageVersions,
 ): PlutusLanguageVersion => {
-  if (x == "PlutusV1") {
-    return PlutusLanguageVersion.V1;
-  } else if (x == "PlutusV2") {
-    return PlutusLanguageVersion.V2;
-  } else if (x == "PlutusV3") {
-    return PlutusLanguageVersion.V3;
+  const version = BLOCKFROST_LANGUAGE_VERSIONS.get(x);
+  if (version !== undefined) {
+    return version;
   }
-  throw new Error("fromBlockfrostLanguageVersion: Unreachable!");
+  throw new Error(
+    `fromBlockfrostLanguageVersion: Unsupported language version "${String(x)}"`,
+  );
 };
 
 /** @public */
@@ -855,8 +873,20 @@ export interface BlockfrostProtocolParametersResponse {
   min_utxo: string;
   min_pool_cost: number;
   nonce: string;
-  cost_models: Record<BlockfrostLanguageVersions, { [key: string]: number }>;
-  cost_models_raw: Record<BlockfrostLanguageVersions, number[]>;
+  cost_models: {
+    PlutusV1: { [key: string]: number };
+    PlutusV2: { [key: string]: number };
+    PlutusV3: { [key: string]: number };
+    PlutusV4?: { [key: string]: number } | null;
+    [key: string]: { [key: string]: number } | null | undefined;
+  };
+  cost_models_raw: {
+    PlutusV1: number[];
+    PlutusV2: number[];
+    PlutusV3: number[];
+    PlutusV4?: number[] | null;
+    [key: string]: number[] | null | undefined;
+  };
   price_mem: string;
   price_step: string;
   max_tx_ex_mem: number;

@@ -591,6 +591,12 @@ export const PlutusV3Script: typeof C.Serialization.PlutusV3Script;
 export type PlutusV3Script = C.Serialization.PlutusV3Script;
 
 // @public (undocumented)
+export const PlutusV4Script: typeof C.Serialization.PlutusV4Script;
+
+// @public (undocumented)
+export type PlutusV4Script = C.Serialization.PlutusV4Script;
+
+// @public (undocumented)
 export const PolicyId: (value: string) => C.Cardano.PolicyId;
 
 // @public (undocumented)
