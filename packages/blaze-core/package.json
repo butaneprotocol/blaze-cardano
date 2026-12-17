@@ -1,7 +1,7 @@
 {
   "name": "@blaze-cardano/core",
   "description": "Blaze cardano core library",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "dependencies": {
     "@laceio/cardano": "^0.1.1",
     "@noble/curves": "^1.8.1",

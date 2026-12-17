@@ -1,5 +1,42 @@
 # @blaze-cardano/wallet
 
+## 0.7.0
+
+### Minor Changes
+
+- e99b162: Assemble and balance top-level CIP-0118 transaction batches.
+  - `TxBuilder.addSubTransaction(subTx, options?)` attaches signed CIP-0118 sub-transactions into top-level body key 23 while preserving original signed bytes, enforcing batch invariants (no duplicates, double-spends, intra-batch spends/references, nesting, or Plutus sub-tx redeemers), folding whole-batch value imbalances (including Conway certificates and direct deposits), aggregating reference scripts for tiered fees, and satisfying `required_top_level_guards` on top-level body key 14.
+  - `TxBuilder.complete()` now enforces `params.maxTxSize` (when positive) on the estimated signed size of all completed transactions, not just batched ones.
+  - `TxBuilder.useUtxoResolver(resolver, override?)` allows resolving missing sub-transaction inputs and reference inputs on completion, and `Blaze.newTransaction()` wires it automatically to `Provider.resolveUnspentOutputs`.
+  - `HotWallet.signTransaction` and `HotSingleWallet.signTransaction` inspect credential-form top-level `guards` (in addition to legacy `requiredSigners`) when auto-detecting stake-key signatures.
+
+- 2508339: Migrate `@blaze-cardano/core` from the deprecated `@cardano-sdk/{core,crypto,util}` packages to `@laceio/cardano@^0.1.1`.
+
+  Notes for consumers:
+  - Branded hex/hash types (such as `HexBlob` and `DatumHash`) are now strictly enforced by TypeScript via `type-fest`; wrap raw strings with constructors like `HexBlob(...)` or `DatumHash(...)`.
+  - Projects that also depend on legacy `@cardano-sdk/*` packages should convert `Serialization.*` class instances across the boundary via `toCbor()` / `fromCbor()`.
+
+- 08b4f89: Build and sign CIP-0118 sub-transactions.
+  - `TxBuilder.completeSubTransaction(imbalance?)` completes a builder as a sub-transaction: no fee and no collateral, leaving exactly `imbalance` for the rest of the batch (positive: a surplus the batch collects; negative: a deficit the batch supplies). Plutus scripts are refused: CIP-0118 forbids PlutusV1-V3 in sub-transactions, and PlutusV4 is not supported yet.
+  - `TxBuilder.estimateSubTransaction(surplus?)` estimates a sub-transaction without changing the builder: the deficit the wallet can't cover, the fee it adds to its top-level transaction, and its signed size.
+  - `TxBuilder.addRequiredTopLevelGuard(credential, data?)` sets a sub-transaction's `required_top_level_guards`.
+  - `Wallet.signSubTransaction` (optional; implemented by `HotWallet` and `HotSingleWallet`) and `Blaze.signSubTransaction` sign a sub-transaction.
+  - `@blaze-cardano/core` exports `SubTransaction` and `SubTransactionBody`.
+  - `TxBuilder` runs each pre-complete hook once per builder: after a failed completion, only hooks that didn't finish run again on the next call.
+
+### Patch Changes
+
+- Updated dependencies [b7a7f21]
+- Updated dependencies [e99b162]
+- Updated dependencies [5bbfc03]
+- Updated dependencies [127231b]
+- Updated dependencies [2508339]
+- Updated dependencies [46aa4f3]
+- Updated dependencies [08b4f89]
+  - @blaze-cardano/query@0.7.0
+  - @blaze-cardano/tx@0.16.0
+  - @blaze-cardano/core@0.11.0
+
 ## 0.6.3
 
 ### Patch Changes

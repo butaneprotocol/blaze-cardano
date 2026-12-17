@@ -1,5 +1,36 @@
 # @blaze-cardano/query
 
+## 0.7.0
+
+### Minor Changes
+
+- b7a7f21: Improve `Blockfrost` provider compatibility with alternative Blockfrost-compatible backends such as Dolos MiniBF:
+  - Support optional `url`, `projectId`, and `evaluator` options in the `Blockfrost` constructor, and normalize base URL / path joining so requests don't emit double slashes (`//`).
+  - Accept plain-text transaction ID responses from `/tx/submit` in addition to JSON-quoted strings.
+  - Handle empty or non-JSON error responses cleanly while preserving the HTTP `status` on thrown errors.
+
+- 127231b: Add first-class CIP-0112 / Dijkstra guards and `RedeemerTag.Guarding` support.
+  - Re-export `Guards`, `GuardsKind`, and `RequireGuard` from `@blaze-cardano/core` and add the `NativeScripts.requireGuard(credential)` helper.
+  - Add `TxBuilder.addGuard(credential, redeemer?)` supporting `KeyHash` guards (staying in compact legacy `required_signers` until any script guard is present), Native script guards, and Plutus script guards (`RedeemerTag.Guarding = 6`) with static and deferred redeemers (`RedeemerContext.guards`) and automatic 0-based `OSet` index re-synchronization.
+  - Allow Plutus script `required_top_level_guards` (with non-null datums) in `TxBuilder.addSubTransaction()`, validating native-vs-Plutus consistency and requiring a matching top-level `addGuard(credential, redeemer)` on completion.
+  - Fix `getScriptSize()` in `@blaze-cardano/tx` to support Native reference scripts alongside Plutus reference scripts.
+  - Map `RedeemerPurpose.guarding` and `"guard"` evaluation responses to `RedeemerTag.Guarding` in `purposeToTag`, `Kupmios`, and `Blockfrost`.
+
+- 2508339: Migrate `@blaze-cardano/core` from the deprecated `@cardano-sdk/{core,crypto,util}` packages to `@laceio/cardano@^0.1.1`.
+
+  Notes for consumers:
+  - Branded hex/hash types (such as `HexBlob` and `DatumHash`) are now strictly enforced by TypeScript via `type-fest`; wrap raw strings with constructors like `HexBlob(...)` or `DatumHash(...)`.
+  - Projects that also depend on legacy `@cardano-sdk/*` packages should convert `Serialization.*` class instances across the boundary via `toCbor()` / `fromCbor()`.
+
+- 46aa4f3: Remove the Maestro provider. Maestro is deprecated and will not support the Dijkstra hardfork; use `Blockfrost`, `Kupmios` or a `RoutedProvider` instead.
+
+### Patch Changes
+
+- Updated dependencies [127231b]
+- Updated dependencies [2508339]
+- Updated dependencies [08b4f89]
+  - @blaze-cardano/core@0.11.0
+
 ## 0.6.4
 
 ### Patch Changes

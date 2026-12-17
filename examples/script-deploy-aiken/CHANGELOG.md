@@ -1,5 +1,19 @@
 # script-deploy-aiken
 
+## 0.1.7
+
+### Patch Changes
+
+- Updated dependencies [e99b162]
+- Updated dependencies [127231b]
+- Updated dependencies [2508339]
+- Updated dependencies [46aa4f3]
+- Updated dependencies [08b4f89]
+  - @blaze-cardano/sdk@0.4.0
+  - @blaze-cardano/emulator@0.6.0
+  - @blaze-cardano/deploy@2.0.0
+  - @blaze-cardano/data@0.6.12
+
 ## 0.1.6
 
 ### Patch Changes
