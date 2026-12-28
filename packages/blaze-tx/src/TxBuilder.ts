@@ -3415,8 +3415,10 @@ export class TxBuilder {
   ): void {
     if (!directDeposits) return;
     for (const [account, amount] of directDeposits.entries()) {
-      if (amount <= 0n) {
-        throw new Error(`${prefix}: direct deposit amount must be positive.`);
+      if (amount < 0n) {
+        throw new Error(
+          `${prefix}: direct deposit amount must be non-negative.`,
+        );
       }
       if (amount > MAX_UINT64) {
         throw new Error(

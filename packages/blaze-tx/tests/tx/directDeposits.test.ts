@@ -607,7 +607,42 @@ describe("TxBuilder direct deposits (CIP-0159, body key 25)", () => {
       ).rejects.toThrow(/network id/i);
     });
 
-    it("rejects external CBOR-decoded sub-transactions with negative, zero, or non-reward direct deposits", () => {
+    it("accepts external CBOR-decoded sub-transactions with zero-lovelace direct deposits (ledger-valid coin)", async () => {
+      const aliceUtxo = utxo(1, 10_000_000n, walletAddress);
+      const batcherUtxo = utxo(2, 20_000_000n, batcherAddress);
+      const rewardBytes = Address.fromBech32(testnetKeyRewardA).toBytes();
+
+      const zeroDepositSub = craftSubTransactionWithRawDirectDeposit(
+        aliceUtxo.input(),
+        rewardBytes,
+        0n,
+      );
+      const zeroDepositSubCbor = zeroDepositSub.toCbor();
+
+      const tx = await builderFor([batcherUtxo], batcherAddress)
+        .addSubTransaction(zeroDepositSub, { utxos: [aliceUtxo] })
+        .complete();
+
+      const roundTripped = Transaction.fromCbor(tx.toCbor());
+      const body = roundTripped.body();
+      const embedded = body.subTransactions()?.values() ?? [];
+      expect(embedded).toHaveLength(1);
+      expect(embedded[0]!.toCbor()).toBe(zeroDepositSubCbor);
+      expect(embedded[0]!.body().directDeposits()?.get(testnetKeyRewardA)).toBe(
+        0n,
+      );
+
+      const allUtxos = [aliceUtxo, batcherUtxo];
+      const totalIn =
+        inputValue(body.inputs().values(), allUtxos).coin() +
+        inputValue(embedded[0]!.body().inputs().values(), allUtxos).coin();
+      const totalOut =
+        outputValue(body.outputs()).coin() +
+        outputValue(embedded[0]!.body().outputs()).coin();
+      expect(totalIn).toBe(totalOut + body.fee());
+    });
+
+    it("rejects external CBOR-decoded sub-transactions with negative or non-reward direct deposits", () => {
       const aliceUtxo = utxo(1, 10_000_000n, walletAddress);
       const batcherUtxo = utxo(2, 20_000_000n, batcherAddress);
       const rewardBytes = Address.fromBech32(testnetKeyRewardA).toBytes();
@@ -623,19 +658,7 @@ describe("TxBuilder direct deposits (CIP-0159, body key 25)", () => {
           negativeDepositSub,
           { utxos: [aliceUtxo] },
         ),
-      ).toThrow(/positive/i);
-
-      const zeroDepositSub = craftSubTransactionWithRawDirectDeposit(
-        aliceUtxo.input(),
-        rewardBytes,
-        0n,
-      );
-      expect(() =>
-        builderFor([batcherUtxo], batcherAddress).addSubTransaction(
-          zeroDepositSub,
-          { utxos: [aliceUtxo] },
-        ),
-      ).toThrow(/positive/i);
+      ).toThrow(/non-negative/i);
 
       const nonRewardSub = craftSubTransactionWithRawDirectDeposit(
         aliceUtxo.input(),
