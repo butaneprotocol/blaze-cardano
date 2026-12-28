@@ -3339,17 +3339,17 @@ export class TxBuilder {
    * cannot also execute Plutus V1–V3 scripts.
    *
    * @param {RewardAccount} rewardAccount - The destination reward account (`stake1...` / `stake_test1...`).
-   * @param {bigint} amount - The positive amount of lovelace to deposit.
+   * @param {bigint} amount - The non-negative amount of lovelace to deposit.
    * @returns {TxBuilder} The same transaction builder.
-   * @throws {Error} If `rewardAccount` is not a valid reward address, `amount` is not positive,
+   * @throws {Error} If `rewardAccount` is not a valid reward address, `amount` is negative,
    *   the accumulated amount exceeds uint64, or the reward account's network does not match
    *   the builder's configured network id.
    * @experimental Dijkstra-era feature; not live on mainnet.
    */
   addDirectDeposit(rewardAccount: RewardAccount, amount: bigint): TxBuilder {
-    if (amount <= 0n) {
+    if (amount < 0n) {
       throw new Error(
-        "TxBuilder addDirectDeposit: deposit amount must be positive.",
+        "TxBuilder addDirectDeposit: deposit amount must be non-negative.",
       );
     }
     if (amount > MAX_UINT64) {

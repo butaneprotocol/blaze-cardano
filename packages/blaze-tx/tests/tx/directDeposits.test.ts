@@ -343,20 +343,33 @@ describe("TxBuilder direct deposits (CIP-0159, body key 25)", () => {
         100_000n,
       );
     });
+    it("allows a zero-lovelace direct deposit (ledger-valid coin)", async () => {
+      const walletUtxo = utxo(1, 10_000_000n);
+
+      const tx = await builderFor([walletUtxo])
+        .addDirectDeposit(testnetKeyRewardA, 0n)
+        .complete();
+
+      const roundTripped = Transaction.fromCbor(tx.toCbor());
+      const body = roundTripped.body();
+      expect(readCborMapKeys(body.toCbor())).toContain(25n);
+      expect(body.directDeposits()?.get(testnetKeyRewardA)).toBe(0n);
+
+      const totalIn = inputValue(body.inputs().values(), [walletUtxo]).coin();
+      const totalOut = outputValue(body.outputs()).coin();
+      expect(totalIn).toBe(totalOut + body.fee());
+    });
   });
 
   describe("validation & edge cases", () => {
-    it("rejects zero, negative, and >uint64 deposit amounts (including accumulated overflow)", () => {
+    it("rejects negative and >uint64 deposit amounts (including accumulated overflow)", () => {
       const tx = builderFor([utxo(1, 10_000_000n)]);
 
-      expect(() => tx.addDirectDeposit(testnetKeyRewardA, 0n)).toThrow(
-        /positive/,
-      );
       expect(() => tx.addDirectDeposit(testnetKeyRewardA, -1n)).toThrow(
-        /positive/,
+        /non-negative/,
       );
       expect(() => tx.addDirectDeposit(testnetKeyRewardA, -5_000_000n)).toThrow(
-        /positive/,
+        /non-negative/,
       );
       expect(() =>
         tx.addDirectDeposit(testnetKeyRewardA, MAX_UINT64 + 1n),
