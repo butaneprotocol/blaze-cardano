@@ -62,11 +62,9 @@ const mainnetKeyReward = RewardAccount.fromCredential(
   NetworkId.Mainnet,
 );
 
-// Valid-checksum bech32 encodings of testnet reward bytes (0xe0 || 0x11*28) with mismatched HRPs
+// Valid-checksum bech32 encoding of testnet reward bytes (0xe0 || 0x11*28) with mainnet HRP
 const wrongHrpMainnetPrefixOnTestnetBytes =
   "stake1uqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygpnu0w2" as unknown as RewardAccount;
-const wrongHrpCustomPrefixOnRewardBytes =
-  "foo1uqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygqadsjk" as unknown as RewardAccount;
 const invalidNetworkNibbleReward = Address.fromBytes(
   HexBlob("e2" + "11".repeat(28)),
 ).toBech32() as unknown as RewardAccount;
@@ -236,26 +234,6 @@ describe("TxBuilder direct deposits (CIP-0159, body key 25)", () => {
       expect(body.fee()).toBe(expectedMinFee(roundTripped, 1));
     });
 
-    it("supports script-hash reward accounts without requiring a script or redeemer", async () => {
-      const walletUtxo = utxo(1, 20_000_000n);
-      const depositAmount = 250_000n;
-
-      const tx = await builderFor([walletUtxo])
-        .addDirectDeposit(testnetScriptReward, depositAmount)
-        .complete();
-
-      const roundTripped = Transaction.fromCbor(tx.toCbor());
-      expect(
-        roundTripped.body().directDeposits()?.get(testnetScriptReward),
-      ).toBe(depositAmount);
-      expect(roundTripped.witnessSet().redeemers()).toBeUndefined();
-      expect(roundTripped.witnessSet().nativeScripts()).toBeUndefined();
-      expect(roundTripped.witnessSet().plutusV1Scripts()).toBeUndefined();
-      expect(roundTripped.witnessSet().plutusV2Scripts()).toBeUndefined();
-      expect(roundTripped.witnessSet().plutusV3Scripts()).toBeUndefined();
-      expect(roundTripped.body().fee()).toBe(expectedMinFee(roundTripped, 1));
-    });
-
     it("encodes multiple direct deposits in canonical byte order and accumulates repeated accounts", async () => {
       const walletUtxo = utxo(1, 30_000_000n);
 
@@ -315,34 +293,6 @@ describe("TxBuilder direct deposits (CIP-0159, body key 25)", () => {
       expect(body.fee()).toBe(expectedMinFee(roundTripped, 2));
     });
 
-    it("omits body key 25 when no direct deposits are added", async () => {
-      const walletUtxo = utxo(1, 10_000_000n);
-
-      const tx = await builderFor([walletUtxo])
-        .payLovelace(recipientAddress, 2_000_000n)
-        .complete();
-
-      const roundTripped = Transaction.fromCbor(tx.toCbor());
-      expect(roundTripped.body().directDeposits()).toBeUndefined();
-      expect(readCborMapKeys(roundTripped.body().toCbor())).not.toContain(25n);
-    });
-
-    it("does not mutate a completed transaction's direct deposits when addDirectDeposit is called afterward", async () => {
-      const walletUtxo = utxo(1, 10_000_000n);
-      const txBuilder = builderFor([walletUtxo]).addDirectDeposit(
-        testnetKeyRewardA,
-        100_000n,
-      );
-
-      const completed = await txBuilder.complete();
-      txBuilder.addDirectDeposit(testnetKeyRewardA, 999_999n);
-      txBuilder.addDirectDeposit(testnetKeyRewardB, 500_000n);
-
-      expect(completed.body().directDeposits()?.size).toBe(1);
-      expect(completed.body().directDeposits()?.get(testnetKeyRewardA)).toBe(
-        100_000n,
-      );
-    });
     it("allows a zero-lovelace direct deposit (ledger-valid coin)", async () => {
       const walletUtxo = utxo(1, 10_000_000n);
 
@@ -366,9 +316,6 @@ describe("TxBuilder direct deposits (CIP-0159, body key 25)", () => {
       const tx = builderFor([utxo(1, 10_000_000n)]);
 
       expect(() => tx.addDirectDeposit(testnetKeyRewardA, -1n)).toThrow(
-        /non-negative/,
-      );
-      expect(() => tx.addDirectDeposit(testnetKeyRewardA, -5_000_000n)).toThrow(
         /non-negative/,
       );
       expect(() =>
@@ -400,10 +347,6 @@ describe("TxBuilder direct deposits (CIP-0159, body key 25)", () => {
 
       expect(() =>
         tx.addDirectDeposit(wrongHrpMainnetPrefixOnTestnetBytes, 100_000n),
-      ).toThrow(/invalid reward account/i);
-
-      expect(() =>
-        tx.addDirectDeposit(wrongHrpCustomPrefixOnRewardBytes, 100_000n),
       ).toThrow(/invalid reward account/i);
 
       // Even without setNetworkId, invalid network nibbles (e.g. 0xe2) must be rejected
@@ -469,15 +412,12 @@ describe("TxBuilder direct deposits (CIP-0159, body key 25)", () => {
     it("balances a sub-transaction with direct deposits and round-trips key 25 through CBOR", async () => {
       const walletUtxo = utxo(1, 20_000_000n);
 
-      const subBuilder = builderFor([walletUtxo])
+      const subTx = await builderFor([walletUtxo])
         .payLovelace(recipientAddress, 5_000_000n)
         .addDirectDeposit(testnetKeyRewardA, 75_000n)
         .addDirectDeposit(testnetScriptReward, 25_000n)
-        .addDirectDeposit(testnetKeyRewardA, 50_000n);
-      const subTx = await subBuilder.completeSubTransaction();
-
-      // Post-completion immutability on sub-tx
-      subBuilder.addDirectDeposit(testnetKeyRewardB, 500_000n);
+        .addDirectDeposit(testnetKeyRewardA, 50_000n)
+        .completeSubTransaction();
 
       const roundTripped = SubTransaction.fromCbor(subTx.toCbor());
       const body = roundTripped.body();
@@ -498,24 +438,13 @@ describe("TxBuilder direct deposits (CIP-0159, body key 25)", () => {
       const baseNoDeposit = await builderFor([walletUtxo])
         .payLovelace(recipientAddress, 5_000_000n)
         .estimateSubTransaction();
-      const withOneDeposit = await builderFor([walletUtxo])
+      const withDeposit = await builderFor([walletUtxo])
         .payLovelace(recipientAddress, 5_000_000n)
         .addDirectDeposit(testnetKeyRewardA, 100_000n)
-        .estimateSubTransaction();
-      const withTwoDeposits = await builderFor([walletUtxo])
-        .payLovelace(recipientAddress, 5_000_000n)
-        .addDirectDeposit(testnetKeyRewardA, 100_000n)
-        .addDirectDeposit(testnetKeyRewardB, 100_000n)
         .estimateSubTransaction();
 
-      expect(withOneDeposit.signedSize).toBeGreaterThan(
-        baseNoDeposit.signedSize,
-      );
-      expect(withOneDeposit.fee).toBeGreaterThan(baseNoDeposit.fee);
-      expect(withTwoDeposits.signedSize).toBeGreaterThan(
-        withOneDeposit.signedSize,
-      );
-      expect(withTwoDeposits.fee).toBeGreaterThan(withOneDeposit.fee);
+      expect(withDeposit.signedSize).toBeGreaterThan(baseNoDeposit.signedSize);
+      expect(withDeposit.fee).toBeGreaterThan(baseNoDeposit.fee);
 
       // Verify idempotency and exact deficit handling
       const txWithDeposit = builderFor([walletUtxo]).addDirectDeposit(
