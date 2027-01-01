@@ -11,7 +11,7 @@ import type {
 } from "@blaze-cardano/core";
 import {
   Address,
-  AddressType,
+  addressFromCredential,
   AssetId,
   Datum,
   DatumHash,
@@ -231,10 +231,7 @@ export class Blockfrost extends Provider {
     const bech32 =
       address instanceof Address
         ? address.toBech32()
-        : new Address({
-            type: AddressType.EnterpriseKey,
-            paymentPart: address.toCore(),
-          }).toBech32();
+        : addressFromCredential(this.network, address).toBech32();
 
     const buildTxUnspentOutput = this.buildTransactionUnspentOutput(
       Address.fromBech32(bech32),
@@ -291,10 +288,7 @@ export class Blockfrost extends Provider {
     const bech32 =
       address instanceof Address
         ? address.toBech32()
-        : new Address({
-            type: AddressType.EnterpriseKey,
-            paymentPart: address.toCore(),
-          }).toBech32();
+        : addressFromCredential(this.network, address).toBech32();
 
     const buildTxUnspentOutput = this.buildTransactionUnspentOutput(
       Address.fromBech32(bech32),

@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   Address,
+  addressFromCredential,
+  AssetId,
+  Credential,
+  CredentialType,
   DatumHash,
   ExUnits,
   Hash28ByteBase16,
   HexBlob,
+  NetworkId,
   PlutusData,
   PlutusV2Script,
   Redeemer,
@@ -468,4 +473,53 @@ describe("Blockfrost", () => {
     ).rejects.toMatchObject({ status: 403 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("Blockfrost lookups by payment credential", () => {
+  const hash = Hash28ByteBase16("ab".repeat(28));
+  const asset = AssetId("cd".repeat(28) + "01");
+
+  test.each([
+    ["cardano-mainnet", NetworkId.Mainnet, CredentialType.KeyHash, "addr1v"],
+    ["cardano-mainnet", NetworkId.Mainnet, CredentialType.ScriptHash, "addr1w"],
+    [
+      "cardano-preview",
+      NetworkId.Testnet,
+      CredentialType.KeyHash,
+      "addr_test1v",
+    ],
+    [
+      "cardano-preview",
+      NetworkId.Testnet,
+      CredentialType.ScriptHash,
+      "addr_test1w",
+    ],
+  ] as const)(
+    "queries the enterprise address on %s (network %i, credential type %i)",
+    async (network, networkId, type, prefix) => {
+      const credential = Credential.fromCore({ hash, type });
+      const expected = addressFromCredential(networkId, credential).toBech32();
+      const provider = new Blockfrost({ network, projectId: "project-id" });
+      const fetchMock = mockFetch(
+        jsonResponse([blockfrostUtxo({ address: expected })]),
+        jsonResponse([blockfrostUtxo({ address: expected })]),
+      );
+
+      const [utxo] = await provider.getUnspentOutputs(credential);
+      const [assetUtxo] = await provider.getUnspentOutputsWithAsset(
+        credential,
+        asset,
+      );
+
+      expect(expected.startsWith(prefix)).toBe(true);
+      expect(String(fetchMock.mock.calls[0]![0])).toContain(
+        `/addresses/${expected}/utxos?`,
+      );
+      expect(String(fetchMock.mock.calls[1]![0])).toContain(
+        `/addresses/${expected}/utxos/${asset}?`,
+      );
+      expect(utxo!.output().address().toBech32()).toBe(expected);
+      expect(assetUtxo!.output().address().toBech32()).toBe(expected);
+    },
+  );
 });
